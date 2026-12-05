@@ -5,7 +5,8 @@
 // what Slamtec's SDK does for the A1. Slamtec's manual says some versions of that adapter hold the motor on whatever
 // DTR says, so Sweep never relies on stopping it.
 
-import { CMD, TYPE, LENGTH, Parser, command, parseInfo, parseHealth, parseSampleRate } from './protocol.js';
+import { CMD, TYPE, LENGTH, ANY, Parser, command, parseInfo, parseHealth, parseSampleRate } from './protocol.js';
+import { CONF, READABLE, expressRequest, confRequest, parseConf, confU16, confU32, confText, pickMode } from './express.js';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
@@ -20,8 +21,21 @@ function timeout(promise, ms, what) {
   ]).finally(() => clearTimeout(t));
 }
 
+// Express scan (Settings, off by default; js/express.js): why Sweep isn't using it, for the device details and the
+// one message it shows when it goes back to the standard scan.
+export const EXPRESS_WHY = {
+  firmware: v => `not offered by this lidar (firmware ${v})`,
+  format: 'not offered in a form Sweep reads',
+  start: 'didn’t start',
+  checks: 'data failed its checks',
+};
+export const expressMessage = why => `Express scan: ${why}. Sweep is using the standard scan.`;
+
+// Firmware as one number, major in the high byte (1.24 is 0x118), as Slamtec's SDK compares it.
+const firmwareCode = info => { const [a, b] = String(info?.firmware || '0.0').split('.').map(Number); return ((a || 0) << 8) | (b || 0); };
+
 export class Lidar {
-  constructor(transport) {
+  constructor(transport, { express = false } = {}) {
     this.t = transport;
     this.parser = new Parser();
     this.info = null;
@@ -38,6 +52,22 @@ export class Lidar {
       if (this.onClose) this.onClose(err);
     };
     this.parser.onNodes = nodes => { if (this.onNodes) this.onNodes(nodes); };
+    // Express scan. Nothing below runs unless `express` is on.
+    this.express = express; // the setting: use the express scan where the lidar offers it
+    this.expressMode = null; // the express mode in use: { id, type, us, name }
+    this.expressWhy = null; // why it isn't in use (EXPRESS_WHY), once Sweep has given up on it for this connection
+    this.modes = null; // the scan modes the lidar listed (firmware 1.24 on)
+    this.typicalMode = null; // the one it suggests
+    this.onExpress = null; // (why) => void: the express scan started (why is null) or Sweep went back to standard
+    this.probed = undefined; // the express mode to ask for, once worked out; null for none
+    this.parser.onCapsules = c => this.watchCapsules(c);
+  }
+
+  // Switching the setting on or off; on gives the express scan a fresh try. The next startScan() uses it.
+  setExpress(on) {
+    this.express = on;
+    this.expressMode = null;
+    if (on) { this.expressWhy = null; this.probed = undefined; }
   }
 
   get kind() { return this.t.kind; }
@@ -86,12 +116,95 @@ export class Lidar {
   }
 
   async startScan() {
+    if (this.express && !this.expressWhy && await this.startExpress()) return;
     await this.stop();
     await wait(20);
     const started = this.parser.expect(TYPE.SCAN, LENGTH.SCAN);
     await this.t.write(command(CMD.SCAN));
     await timeout(started, 2000, 'the scan did not start');
     this.scanning = true;
+  }
+
+  // ---------- express scan ----------
+
+  // Starts an express scan, true if it did. False (with expressWhy set, and onExpress told) if the lidar doesn't offer
+  // one Sweep reads, or doesn't start it; startScan() then starts the standard scan.
+  async startExpress() {
+    await this.stop();
+    await wait(20);
+    if (this.probed === undefined) this.probed = await this.probeExpress();
+    const m = this.probed;
+    if (!m) return false;
+    const started = this.parser.expectExpress(m.type, m.us);
+    await this.t.write(expressRequest(m.id));
+    let type;
+    try { type = await timeout(started, 2000, 'no express scan'); } catch (err) {
+      if (err.message !== 'no express scan') throw err;
+      type = null;
+    }
+    if (type !== m.type) { this.giveUpExpress(EXPRESS_WHY.start); return false; } // no answer, or a standard scan
+    this.scanning = true;
+    if (this.expressMode !== m) { this.expressMode = m; if (this.onExpress) this.onExpress(null); }
+    return true;
+  }
+
+  // Which express mode to ask for: { id, type, us, name }, or null (with expressWhy set). Firmware before 1.17 has no
+  // express scan. From 1.24 the lidar lists its scan modes (GET_LIDAR_CONF) with the answer type each one streams,
+  // and Sweep asks for one by its id, as Slamtec's SDK does (startScanExpress). Between those, or if the list doesn't
+  // come, it's the legacy express scan, working mode 0, whose sample time GET_SAMPLERATE gave.
+  async probeExpress() {
+    const fw = firmwareCode(this.info);
+    if (fw < 0x111) return this.giveUpExpress(EXPRESS_WHY.firmware(this.info?.firmware));
+    if (fw >= 0x118) {
+      let modes = null;
+      try { modes = await this.scanModes(); } catch { /* no list: the legacy request */ }
+      if (modes) return pickMode(modes) || this.giveUpExpress(EXPRESS_WHY.format);
+    }
+    return { id: 0, type: TYPE.CAPSULE, us: this.rate?.expressUs || 0, name: 'Express' };
+  }
+
+  async conf(key, mode) {
+    const answer = this.parser.expect(TYPE.CONF, ANY);
+    await this.t.write(confRequest(key, mode));
+    return parseConf(await timeout(answer, 800, 'no answer'), key);
+  }
+
+  // The lidar's scan modes, as Slamtec's SDK reads them (getAllSupportedScanModes, getTypicalScanMode): the count,
+  // the typical one, each one's answer type, and for the ones Sweep might use, or the typical one, the sample time and
+  // name.
+  async scanModes() {
+    const count = confU16(await this.conf(CONF.MODE_COUNT));
+    const typical = confU16(await this.conf(CONF.TYPICAL));
+    const modes = [];
+    for (let id = 0; id < Math.min(count, 16); id++) {
+      const m = { id, type: (await this.conf(CONF.ANS_TYPE, id))[0], typical: id === typical };
+      if (READABLE.has(m.type) || m.typical) {
+        m.us = confU32(await this.conf(CONF.US_PER_SAMPLE, id)) / 256;
+        m.name = confText(await this.conf(CONF.NAME, id));
+      }
+      modes.push(m);
+    }
+    this.modes = modes;
+    this.typicalMode = modes.find(m => m.typical) || null;
+    return modes;
+  }
+
+  giveUpExpress(why) {
+    this.expressWhy = why;
+    this.expressMode = null;
+    if (this.onExpress) this.onExpress(why);
+    return null;
+  }
+
+  // Capsules that keep failing their checks (js/express.js, CapsuleDecoder.failing) mean the link or the format isn't
+  // what Sweep expects: back to the standard scan. Not from inside the parser, which is mid-stream.
+  watchCapsules(c) {
+    if (!this.scanning || !this.expressMode || this.falling || !c.failing()) return;
+    this.falling = true;
+    Promise.resolve().then(async () => {
+      this.giveUpExpress(EXPRESS_WHY.checks);
+      try { await this.startScan(); } catch { /* gone, or not answering: the app sees the scan stop */ } finally { this.falling = false; }
+    });
   }
 
   async stop() {

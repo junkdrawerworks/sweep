@@ -8,14 +8,14 @@
 // fingerprint of every file in SHELL: change any of them and test/e2e.mjs fails until FILES is changed to match (it
 // says what to), which changes this file, so every copy is made whole again at once.
 const CACHE = 'sweep-v3'; // bump the number when the file list changes
-const FILES = '28904d65'; // test/e2e.mjs checks this
+const FILES = 'd9dfa765'; // test/e2e.mjs checks this
 const SHELL = [
   './', 'index.html', 'icon.svg', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/protocol.js', 'js/lidar.js', 'js/transports.js', 'js/capture.js', 'js/plan.js', 'js/geom.js',
   'js/sim.js', 'js/render.js', 'js/units.js', 'js/store.js', 'js/export.js',
   'js/cues.js', 'js/across.js', 'js/preview.js', 'js/preview-worker.js', 'js/materials.js', 'js/shape.js', 'js/sheet.js',
   'js/pdf.js', 'js/clip.js', 'js/floor.js', 'js/floor-ui.js', 'js/edits.js', 'js/furniture.js', 'js/furniture-ui.js',
-  'js/board.js', 'js/edge-guard.js',
+  'js/board.js', 'js/edge-guard.js', 'js/express.js',
   'fonts/barlow-400.woff2', 'fonts/barlow-500.woff2', 'fonts/barlow-600.woff2',
   'fonts/barlow-semi-condensed-600.woff2', 'fonts/barlow-semi-condensed-700.woff2',
 ];

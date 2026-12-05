@@ -1,6 +1,6 @@
 // Sweep: connect a lidar, look at a room, get a measured floor plan.
 
-import { Lidar, healthCode } from './lidar.js';
+import { Lidar, healthCode, expressMessage } from './lidar.js';
 import { SerialTransport, Cp210xTransport, SimTransport, pickMethod, isAndroid, isAdapter, supports } from './transports.js';
 import { Revolutions, makeLook, encodeLook, decodeLook } from './capture.js';
 import { makePlan, SETTINGS as PLAN } from './plan.js';
@@ -376,7 +376,7 @@ async function openLidar(transport, demo, sampleName) {
   $('demo-badge').hidden = !demo;
   $('motor-note').hidden = true;
   show('scan');
-  const lidar = new Lidar(transport);
+  const lidar = new Lidar(transport, { express: !!settings.express });
   try {
     await lidar.open();
   } catch (err) {
@@ -401,6 +401,8 @@ async function openLidar(transport, demo, sampleName) {
     if (document.body.dataset.screen === 'scan') show('home');
     if (document.body.dataset.screen === 'plan') renderPlan(); // no Second look, and back goes to Rooms
   };
+  // The express scan (Settings): its one message, when Sweep goes back to the standard scan.
+  lidar.onExpress = why => { renderDevice(); if (why) toast(expressMessage(why), 7000); };
   $('device-name').textContent = lidar.info.name;
   renderDevice();
   holdWake();
@@ -564,6 +566,7 @@ function renderDevice() {
     ['Serial', l.info.serial],
     ['Health', l.health ? `${l.health.text}${l.health.error ? `, code ${healthCode(l.health)}` : ''}` : '–'],
     ['Standard scan', l.rate ? `${l.rate.standard.toLocaleString('en-US')} samples a second` : 'not reported'],
+    ...(l.express ? [['Express scan', expressRow(l)]] : []),
     ['Connection', l.t.label],
   ];
   dl.innerHTML = '';
@@ -572,6 +575,12 @@ function renderDevice() {
     const dd = document.createElement('dd'); dd.textContent = v;
     dl.append(dt, dd);
   }
+}
+
+function expressRow(l) {
+  const m = l.expressMode;
+  if (m) return m.us ? `In use, ${Math.round(1e6 / m.us).toLocaleString('en-US')} samples a second` : 'In use';
+  return l.expressWhy ? `Not in use: ${l.expressWhy}` : 'Starting…';
 }
 
 // ---------- capturing ----------
@@ -1567,6 +1576,7 @@ function fillSettings() {
   $('set-correction').textContent = correctionText();
   $('reset-correction').hidden = Math.abs(settings.correction - 1) < 0.0005;
   $('set-cues').checked = !!settings.cues;
+  $('set-express').checked = !!settings.express;
   $('backup-share').hidden = !canShareFile('text/plain', 'backup.txt');
 }
 $('open-settings').addEventListener('click', () => { fillSettings(); $('settings').showModal(); });
@@ -1577,6 +1587,16 @@ $('set-seconds').addEventListener('change', e => { settings.seconds = +e.target.
 $('set-countdown').addEventListener('change', e => { settings.countdown = +e.target.value; store(); setCaptureButton(state.capture ? 'Cancel' : captureLabel()); });
 $('set-cues').addEventListener('change', e => { settings.cues = e.target.checked; store(); if (settings.cues) { cues.prime(); cue('end'); } });
 $('set-method').addEventListener('change', e => { settings.method = e.target.value; store(); refresh(); });
+// The express scan, switched while connected: the scan starts again with it (or without it) unless a look is underway.
+$('set-express').addEventListener('change', e => {
+  settings.express = e.target.checked;
+  store();
+  const l = state.lidar;
+  if (!l) return;
+  l.setExpress(settings.express);
+  renderDevice();
+  if (!state.capture && l.motorOn) l.startScan().then(renderDevice, err => toast(explain(err), 6000));
+});
 $('reset-correction').addEventListener('click', () => {
   settings.correction = 1;
   correctionChanged();

@@ -423,6 +423,23 @@ await page.click('#open-settings');
 check(await page.inputValue('#set-countdown') === '0' && await page.inputValue('#set-seconds') === '2', 'settings kept');
 await page.click('#settings button[value="close"]');
 
+// The express scan: in Settings, off unless switched on. On, the sample room streams capsules: twice the points.
+await page.click('#open-settings');
+check(!(await page.isChecked('#set-express')), 'the express scan is off unless switched on');
+check((await page.locator('label:has(#set-express)').innerText()).trim() === 'Express scan (more points, untested on a real lidar)', 'the express scan says it is untested');
+await page.check('#set-express');
+await page.click('#settings button[value="close"]');
+await page.click('#demo');
+await until(async () => { const v = parseFloat((await text('#sps')).replace(',', '')); return v > 3500 && v < 4500; }, 6000, 'about 4,000 points a second on the express scan');
+await page.click('#device summary');
+const expressRow = await page.locator('#device-list').evaluate(dl => [...dl.querySelectorAll('dt')].find(dt => dt.textContent === 'Express scan')?.nextElementSibling.textContent);
+check(expressRow === 'In use, 4,000 samples a second', `express scan details: ${expressRow}`);
+await page.click('#disconnect');
+await until(async () => (await screen()) === 'home', 3000, 'disconnected');
+await page.click('#open-settings');
+await page.uncheck('#set-express');
+await page.click('#settings button[value="close"]');
+
 // ---------- a lidar on WebUSB and on Web Serial ----------
 // The app talks to these exactly as it would to the hardware; only navigator.usb and navigator.serial are stand-ins.
 for (const method of ['usb', 'serial']) {

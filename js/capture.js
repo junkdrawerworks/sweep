@@ -22,6 +22,7 @@ export class Revolutions {
         while (this.starts.length > 12) this.starts.shift();
       }
       if (!this.cur) continue; // wait for the first full revolution
+      if (n.passes) this.cur.passes = n.passes; // express scan (js/express.js, PASSES)
       this.cur.q6.push(n.q6);
       this.cur.q2.push(n.q2);
       this.cur.q.push(n.quality);
@@ -50,8 +51,11 @@ export class Revolutions {
 }
 
 // A look from completed revolutions: valid measurements only (quality above 0, a distance), angles in 1/64 degree
-// and distances in 1/4 mm as the lidar sent them, and where each revolution starts.
+// and distances in 1/4 mm as the lidar sent them, and where each revolution starts. From the express scan it also
+// says how many passes each turn counts as (js/express.js, PASSES).
 export function makeLook(revs, extra = {}) {
+  const passes = revs.reduce((m, r) => Math.max(m, r.passes || 1), 1);
+  if (passes > 1) extra = { passes, ...extra };
   let n = 0;
   for (const r of revs) for (let i = 0; i < r.q6.length; i++) if (r.q[i] > 0 && r.q2[i] > 0) n++;
   const q6 = new Uint16Array(n), q2 = new Uint16Array(n), starts = [];
@@ -81,23 +85,26 @@ function fromB64(b64) {
 }
 
 export function encodeLook(look) {
-  return { at: look.at, revs: look.revs, hz: look.hz ? Math.round(look.hz * 100) / 100 : undefined, a: toB64(look.q6), d: toB64(look.q2), s: look.starts };
+  return { at: look.at, revs: look.revs, hz: look.hz ? Math.round(look.hz * 100) / 100 : undefined, a: toB64(look.q6), d: toB64(look.q2), s: look.starts, p: look.passes > 1 ? look.passes : undefined };
 }
 
 export function decodeLook(o) {
   const look = { at: o.at, revs: o.revs, hz: o.hz, q6: fromB64(o.a), q2: fromB64(o.d), starts: o.s };
+  if (o.p > 1) look.passes = Math.round(o.p);
   if (look.q6.length !== look.q2.length) throw new Error('a look whose angles and distances do not match');
   return look;
 }
 
-// Every measurement of a look as angle in degrees, distance in metres, and which revolution it came from.
+// Every measurement of a look as angle in degrees, distance in metres, and which revolution it came from. An express
+// look's turns are each dealt into `passes` passes, numbered rev × passes + the pass.
 export function lookPoints(look, correction = 1) {
   const out = [];
   const s = look.starts;
+  const k = look.passes > 1 ? look.passes : 1;
   let rev = 0;
   for (let i = 0; i < look.q6.length; i++) {
     while (rev + 1 < s.length && i >= s[rev + 1]) rev++;
-    out.push({ a: look.q6[i] / 64, r: (look.q2[i] / 4000) * correction, rev });
+    out.push({ a: look.q6[i] / 64, r: (look.q2[i] / 4000) * correction, rev: k > 1 ? rev * k + ((i - s[rev]) % k) : rev });
   }
   return out;
 }
