@@ -1,5 +1,5 @@
 // Renders the README screenshots (docs/*.png: the live view with Across and the outline preview, a plan, the rooms
-// with the house list, and the sheet) and the link preview (og.png):  node tools/screenshots.mjs
+// with the house list, the sheet, and a floor plan) and the link preview (og.png):  node tools/screenshots.mjs
 // Math.random is seeded, so the sample rooms come out nearly the same every time (the simulated lidar runs in real
 // time, so a look can catch a turn more or less).
 import { createRequire } from 'node:module';
@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
 let pw;
 try { pw = require('playwright'); } catch { pw = require(join(execSync('npm root -g').toString().trim(), 'playwright')); }
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
 const server = createServer(async (req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   let body;
@@ -121,6 +121,56 @@ let planSvgForCard, sizeText, areaText;
   await page.evaluate(() => window.scrollBy(0, -60));
   await page.waitForTimeout(200);
   await page.screenshot({ path: join(root, 'docs/phone-sheet.png') });
+  await page.context().close();
+}
+
+// A floor plan: an L-shaped bedroom measured as two captures (one from each leg, test/unit/helpers.mjs) and joined as
+// one room, the living room beside it, the kitchen joined to the living room at their doorway, and some furniture.
+{
+  const page = await open({ width: 390, height: 844 }, 2);
+  await page.evaluate(async () => {
+    const { simulateLooks, SAMPLE_ROOMS } = await import('./js/sim.js');
+    const { makePlan } = await import('./js/plan.js');
+    const { encodeLook } = await import('./js/capture.js');
+    const { placedPlan, joinAtDoor, WALLS } = await import('./js/floor.js');
+    const { L_ROOM, from, truePlacement } = await import('./test/unit/helpers.mjs');
+    const index = [], plans = {};
+    const add = (id, name, spec, seed, furniture = []) => {
+      const looks = simulateLooks(spec, { seconds: 2.5, seed });
+      const plan = makePlan(looks);
+      plans[id] = plan;
+      localStorage.setItem(`sweep.v1.room.${id}`, JSON.stringify({ id, name, created: Date.now(), updated: Date.now(), straighten: true, looks: looks.map(encodeLook), furniture }));
+      index.push({ id, name, updated: Date.now(), w: plan.box.w, h: plan.box.h, area: plan.area, outline: plan.outline });
+    };
+    add('legA', 'Bedroom', from(L_ROOM, L_ROOM.spots[0]), 9);
+    add('legB', 'Bedroom, far end', from(L_ROOM, L_ROOM.spots[1]), 9);
+    add('liv', 'Living room', { ...SAMPLE_ROOMS[0], person: [] }, 4);
+    add('kit', 'Kitchen', { ...SAMPLE_ROOMS[1], person: [] }, 4);
+    localStorage.setItem('sweep.v1.rooms', JSON.stringify(index));
+    const a = truePlacement(plans.legA, L_ROOM.spots[0]), b = truePlacement(plans.legB, L_ROOM.spots[1]);
+    const lt = truePlacement(plans.liv, SAMPLE_ROOMS[0].scanner);
+    const liv = { ...lt, x: lt.x + 6.4 + WALLS.inner };
+    const L = placedPlan(plans.liv, liv);
+    const door = L.openings.filter(o => Math.abs((o.a[1] + o.b[1]) / 2) < 0.05).sort((p, q) => p.width - q.width)[0];
+    const kTrue = truePlacement(plans.kit, SAMPLE_ROOMS[1].scanner);
+    const { place } = await import('./js/floor.js');
+    const kdoor = plans.kit.runs.flatMap(r => r.openings).find(o => { const c = place([(o.a[0] + o.b[0]) / 2, (o.a[1] + o.b[1]) / 2], kTrue); return Math.hypot(c[0] - 1.45, c[1] - 4.9) < 0.1; });
+    const k = joinAtDoor(door, kdoor);
+    // furniture, each in its room's own frame: a queen bed in the bedroom, a sofa and a rug in the living room
+    const own = (pl, x, y, rot) => { const q = [x - pl.x, y - pl.y]; const t = ((-pl.rot % 360) + 360) % 360; const r = t === 90 ? [-q[1], q[0]] : t === 180 ? [-q[0], -q[1]] : t === 270 ? [q[1], -q[0]] : q; return { x: r[0], y: r[1], rot: ((rot - pl.rot) % 360 + 360) % 360 }; };
+    const put = (id, pieces) => { const rec = JSON.parse(localStorage.getItem(`sweep.v1.room.${id}`)); rec.furniture = pieces; localStorage.setItem(`sweep.v1.room.${id}`, JSON.stringify(rec)); };
+    put('legB', [{ name: 'Queen bed', w: 1.524, d: 2.032, ...own(b, 1.45, 6.2 - 1.016, 0) }]);
+    put('liv', [{ name: 'Rug', w: 2.44, d: 3.05, flat: true, ...own(liv, 6.4 + WALLS.inner + 2.3, 3.0, 0) }, { name: 'Sofa', w: 2.134, d: 0.914, ...own(liv, 6.4 + WALLS.inner + 2.3, 5.79 - 0.457, 0) }]);
+    localStorage.setItem('sweep.v1.floors', JSON.stringify([{ id: 'f1', name: 'Ground floor', created: Date.now(), updated: Date.now(), inner: WALLS.inner, outer: WALLS.outer, separate: [],
+      rooms: [{ id: 'legA', ...a }, { id: 'legB', ...b }, { id: 'liv', ...liv }, { id: 'kit', rot: k.rot, x: k.x, y: k.y }] }]));
+  });
+  await page.reload();
+  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(() => window.sweep.openFloor('f1'));
+  await page.locator('#floor-rooms li button', { hasText: 'Kitchen' }).first().click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: join(root, 'docs/phone-floor.png') });
   await page.context().close();
 }
 
