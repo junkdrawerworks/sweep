@@ -1,4 +1,5 @@
-// Renders the README screenshots (docs/*.png) and the link preview (og.png):  node tools/screenshots.mjs
+// Renders the README screenshots (docs/*.png: the live view with Across and the outline preview, a plan, the rooms
+// with the house list, and the sheet) and the link preview (og.png):  node tools/screenshots.mjs
 // Math.random is seeded, so the sample rooms come out nearly the same every time (the simulated lidar runs in real
 // time, so a look can catch a turn more or less).
 import { createRequire } from 'node:module';
@@ -31,7 +32,9 @@ async function open(viewport, deviceScaleFactor) {
   await page.addInitScript(seed => {
     let a = seed; // mulberry32
     Math.random = () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
-    if (!localStorage.getItem('sweep.v1.settings')) localStorage.setItem('sweep.v1.settings', JSON.stringify({ units: 'ft', countdown: 0, seconds: 2 }));
+    if (!localStorage.getItem('sweep.v1.settings')) {
+      localStorage.setItem('sweep.v1.settings', JSON.stringify({ units: 'ft', countdown: 0, seconds: 2, across: true, house: ['Kitchen', 'Living room', 'Bedroom', 'Office', 'Laundry'] }));
+    }
   }, SEED);
   await page.goto(base);
   await page.evaluate(() => document.fonts.ready);
@@ -74,12 +77,14 @@ async function home(page) {
   await until(page, screen('home'));
 }
 
-// Phone screenshots for the README: the live view, a plan, and the list of rooms.
+// Phone screenshots for the README: the live view, a plan, the list of rooms, and the sheet.
 let planSvgForCard, sizeText, areaText;
 {
   const page = await open({ width: 390, height: 844 }, 2);
   await sample(page, 1);
   await page.waitForTimeout(1600); // a few turns on the live view
+  await until(page, () => window.sweep.state.preview && document.getElementById('ac-fb').textContent !== '–');
+  await page.waitForTimeout(500);
   await page.screenshot({ path: join(root, 'docs/phone-live.png') });
   await measure(page, 'Kitchen');
   await page.evaluate(() => window.scrollTo(0, 0));
@@ -110,6 +115,12 @@ let planSvgForCard, sizeText, areaText;
   await page.evaluate(() => document.querySelector('.rooms').scrollIntoView({ block: 'start' }));
   await page.waitForTimeout(200);
   await page.screenshot({ path: join(root, 'docs/phone-rooms.png') });
+  // the sheet: the page with its buttons above it
+  await page.click('#open-sheet');
+  await page.evaluate(() => document.getElementById('sheet-print').scrollIntoView({ block: 'start' }));
+  await page.evaluate(() => window.scrollBy(0, -60));
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: join(root, 'docs/phone-sheet.png') });
   await page.context().close();
 }
 

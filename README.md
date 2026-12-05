@@ -2,14 +2,16 @@
 
 **Use it: [sweep.junkdrawer.works](https://sweep.junkdrawer.works/)**
 
-**A measured floor plan from one spin of a lidar.** Plug a Slamtec RPLIDAR A1 into your phone or computer, stand it in the middle of a room and tap Capture. A few seconds later Sweep draws the walls with every length marked, finds the doorways and openings, and gives you the plan as an image, a drawing or a CAD file. No lidar? The sample rooms show the whole thing with a simulated one.
+**A measured floor plan from one spin of a lidar.** Plug a Slamtec RPLIDAR A1 into your phone or computer, stand it in the middle of a room and tap Capture. A few seconds later Sweep draws the walls with every length marked, finds the doorways and openings, and gives you the plan as an image, a drawing or a CAD file, or every room on one printable sheet. No lidar? The sample rooms show the whole thing with a simulated one.
 
 <p align="center">
-  <img src="docs/phone-live.png" alt="The live view: the lidar's last few turns drawn from above as dotted red and grey outlines of a room, with distance rings, and readouts of 6.2 turns and 2,010 points a second" width="250">
+  <img src="docs/phone-live.png" alt="The live view: an L-shaped kitchen seen from above, with the outline Sweep would draw over the lidar's dots, solid where seen and dashed where guessed, 74% of the walls seen; below, the walls' distances front, back, left and right, and the widths through the lidar on yellow tape, 16 feet 1 and 20 feet 0" width="250">
   &nbsp;
   <img src="docs/phone-plan.png" alt="The plan of an L-shaped kitchen, 20 feet 0 by 16 feet 1, 267 square feet, with every wall dimensioned, a doorway and a glass door marked as openings, and the fridge hatched in a corner" width="250">
   &nbsp;
-  <img src="docs/phone-rooms.png" alt="The list of saved rooms, each with a small outline: Bedroom, Living room and Kitchen with their sizes and areas, and 732 square feet of floor inside the walls" width="250">
+  <img src="docs/phone-rooms.png" alt="The list of saved rooms, each with a small outline: Bedroom, Living room and Kitchen with their sizes and areas, 733 square feet of floor inside the walls, buttons for a sheet of all rooms and a link to all rooms, and the rooms to measure, three of five ticked off" width="250">
+  &nbsp;
+  <img src="docs/phone-sheet.png" alt="The sheet: the three rooms drawn at one eighth of an inch to the foot on a Letter page, each named with its size, walls dimensioned, a table of sizes and areas with the total, and Print and PDF buttons" width="250">
 </p>
 
 ## How it works
@@ -29,11 +31,35 @@
   then joins the walls at their corners. Walls it had to infer are dashed. Openings (doorways, archways, glass) are
   marked with their width, and furniture is hatched. Rooms adds up the rooms' floor areas inside their walls; that
   isn't a house's square footage, which is measured to the outside walls and takes in halls, stairs and the walls.
+- **Before you capture.** The live view draws the outline Sweep would draw from the last second of turns, solid where
+  it sees a wall and dashed where it's guessing, with the share of the walls seen, so you can move the tripod before
+  you capture rather than after. It's worked out about once a second in a worker and pauses during a capture.
+- **Measure across the room.** Like a laser measure with both ends: the distance to the wall ahead, behind, left and
+  right, and the width through the lidar, square to the walls however the lidar is turned. It reads the walls of that
+  same preview, so furniture in front of a wall or a room seen through a doorway doesn't pass for the wall; a wall it
+  had to guess shows a dash rather than a wrong number. Hold keeps the figures.
+- **Hands-off.** A tone and a buzz (on phones) when each look starts and when it's done, and a low tone if it fails, so
+  you can leave the room: Start after 10 s gives you the time. Settings switches the sound and buzz off.
+- **Room by room.** Type the house's rooms once under Rooms to measure. Each capture takes the next name, saving ticks
+  it off and says what's next, and Next room goes straight back to the lidar. Plug in an adapter Chrome has been allowed
+  to use before and Sweep connects to it without a tap.
 - **Checking it against a tape.** Tap a wall and type what your tape measure says. Sweep works out the correction and
   applies it to every room.
+- **Materials.** Under each plan: flooring with an allowance for waste, baseboard, and wall area at the ceiling height
+  you type, with Copy the figures. Sweep can't tell a door from a window, so every opening is left out of the
+  baseboard, and out of the walls full height.
 - **Exports.** The image (PNG) and drawing (SVG) carry the measurements. The CAD file is DXF (R12, millimetres) with
   layers `OUTLINE`, `WALLS`, `INFERRED`, `OPENINGS` and `OBJECTS`: in OpenSCAD,
   `linear_extrude(2400) import("kitchen.dxf", layer="OUTLINE");` gives you the room.
+- **The sheet.** Every saved room on one Letter or A4 page at one usual scale (1/8″ = 1′, 1:75 and so on), so a small
+  bedroom looks small beside a big kitchen, each with its size and its walls dimensioned, a table of sizes and the
+  total, optionally with materials. Print it (the sheet alone, at full size: a tape along the top shows whether it
+  printed at 100%) or save it as a PDF, which Sweep writes itself in Helvetica with no library.
+- **Rooms on another device.** Link puts a plan's drawing (outline, openings, furniture, name and units, not what the
+  lidar saw) in the link itself, after the `#`, which browsers never send to a server: about 180 characters a room.
+  Opening it shows the rooms read-only with Save to my rooms; a room saved that way can be viewed, exported and put on
+  a sheet, but not re-planned or checked against a tape. Share a backup sends the whole backup through a phone's share
+  sheet as a text file, and Restore reads it.
 - No account and no server. Rooms and settings stay in your browser, and Settings backs them up to a file. It works
   offline and installs to a phone's home screen.
 
@@ -81,17 +107,24 @@ To put it online with GitHub Pages: **Settings → Pages → Build and deploymen
 - `js/plan.js`: looks into a floor plan: steady surfaces, straight lines, walls and corners, openings, furniture.
 - `js/geom.js`: the geometry those use.
 - `js/sim.js`: the simulated lidar and the three sample rooms.
-- `js/render.js`: the plan as SVG, and the live view on a canvas.
+- `js/render.js`: the plan as SVG, and the live view on a canvas, with the preview and Across over it.
 - `js/export.js`: the image, drawing, DXF and backups. `js/units.js`: feet and inches or metres. `js/store.js`:
   rooms and settings in localStorage.
+- `js/preview.js` and `js/preview-worker.js`: the outline from the last second of turns, in a worker.
+  `js/across.js`: the walls' distances read off it.
+- `js/cues.js`: the tone and the buzz. `js/materials.js`: flooring, baseboard and wall area.
+- `js/sheet.js`: the one-page sheet, laid out once and drawn as SVG or PDF. `js/pdf.js`: the PDF writer.
+- `js/shape.js`: a plan's drawing on its own, and plan links.
 - `js/app.js`: the screens.
 - `scripts/build.mjs`: bundles everything into one HTML file with esbuild. That copy runs the sample rooms; a framed
   page can't reach USB or start downloads, so it points at the site for those.
 - `hardware/`: the tripod stand for the A1M8 (STLs, and the Python script that makes them).
 - `test/unit/`: the protocol, the CP2102 setup, the plan against the sample rooms' true sizes, units, DXF and
   storage, and the app itself on a stand-in page (`dom.mjs`) when things go wrong: a lidar in protection stop, a scan
-  that stops mid-look, a full browser, the page hidden with the lidar running (`node --test`). `test/e2e.mjs`: the whole app in Chromium, including a stand-in CP2102 on WebUSB and a
-  stand-in serial port on Web Serial.
+  that stops mid-look, a full browser, the page hidden with the lidar running; the PDF's structure, the sheet's layout,
+  plan links (and damaged ones), Across against the sample rooms' true sizes from random spots, the preview, the cues,
+  the house list and plugging in (`node --test`). `test/e2e.mjs`: the whole app in Chromium, including a stand-in CP2102
+  on WebUSB and a stand-in serial port on Web Serial, the sheet printed and saved as a PDF, and plan links opened.
 - `fonts/`: Barlow and Barlow Semi Condensed (SIL Open Font License), served from here so nothing loads from
   elsewhere. `tools/fix-prime.py` narrows their prime (′), which they draw half an em wide.
 - `sw.js`: keeps a copy for using offline, and opens from it when the connection isn't answering. `FILES` in it is a
