@@ -83,8 +83,9 @@ drawn for the original lidar and won't fit the current one.
 the room during a look instead of crouching beside the lidar with the phone on its short cable. It slides straight onto
 the apron's end until the end stops against its head. Two stiff top jaws lie on the apron's top face, one each side of
 the strap's slots and 3 mm or more clear of them; a 1.6 mm plate passes under the apron, 4.5 mm below it so the strap
-fits between, and a ridge across its tip stands 0.15 mm into the apron's underside as drawn (about 0.25 to 0.35 mm once
-printed). The plate bends to let it by, which is the grip: a firm push on, a firm pull off. The head wraps the apron's
+fits between, and two short ridges on its tip, one each side of the strap's run under the apron, stand 0.15 mm into
+the apron's underside as drawn (about 0.25 to 0.35 mm once printed), so it goes on and off with the strap closed. The
+plate bends to let them by, which is the grip: a firm push on, a firm pull off. The head wraps the apron's
 two rounded corners, so it can't slide sideways. Below it a back plate leans back 6°, and the phone rests on it screen
 out, its bottom edge in a cup with a front lip, side lips and a notch in the floor, open to the front, for the USB-C plug
 and cable. The phone's top sits 1 mm below the plate's top face and the jaws 2.4 mm above it; the beam is 34 mm or more
@@ -96,8 +97,8 @@ layers, 3 walls, 20%. Turn the tripod so the apron points between two legs, and 
 It's drawn for a Pixel 11 Pro in a typical case, about 77 × 160 × 12.5 mm, an estimate: `PHONE_W`, `PHONE_L` and
 `PHONE_T` at the top of the script take the measured size (the guide's step 1.4), and the checks say if it no longer
 fits. Before writing, the script turns the part back over and sets it on the stand as `sweep_stand.py` draws it: it
-must touch the stand only at the ridge, stop at the apron's end, rest on the apron, not slide sideways, keep clear of the
-strap and its slots, the board's ties, the cable's path, the board, the lidar and a 60 mm tripod head; the phone must
+must touch the stand only at the ridges, stop at the apron's end, rest on the apron, not slide sideways, slide on and
+off past the closed strap, keep clear of the strap and its slots, the board's ties, the cable's path, the board, the lidar and a 60 mm tripod head; the phone must
 fit the cup and stay in it with its plug clear and its top below the plate; the cable must reach; and, sliced layer by
 layer as it prints, nothing may overhang more than 45°. Nobody has printed it yet: the grip on the apron is the part to
 try first.

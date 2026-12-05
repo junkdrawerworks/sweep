@@ -13,9 +13,11 @@ the apron running out along +y to its end at y = APRON[3], and z = 0 the plate's
 
 On the apron. The cradle slides straight onto the apron's end until the end meets its head, the positive stop. Two stiff
 top jaws lie on the apron's top face, one each side of the strap and its slots, and carry the phone. Under the apron a
-thin plate reaches back GRIP_L (24 mm as drawn), low enough to pass under the strap, with a ridge across its tip that
-stands PINCH above the apron's underside: the plate bends to let the ridge by, and its spring is the grip, firm but off
-by hand. The head wraps a little way round the apron's two rounded corners, so the cradle can't slide sideways, and a
+thin plate reaches back GRIP_L (24 mm as drawn), low enough to pass under the strap, with a ridge on its tip each side
+of the strap that stands PINCH above the apron's underside: the plate bends to let the ridges by, and its spring is the
+grip, firm but off by hand. The ridge's middle is cut away round the strap's run under the apron (the ridges travel
+24 mm under the apron on the way on, right through where the strap runs), so the cradle goes on and off with the strap
+closed. The head wraps a little way round the apron's two rounded corners, so the cradle can't slide sideways, and a
 groove down the middle of the head takes the USB cable over the apron's end.
 
 The phone. A back plate hangs from the head, leaning back LEAN from vertical. The phone rests on it, screen out, with
@@ -37,9 +39,9 @@ reliefs) are cut at 45 degrees or steeper, so every layer stands on the one belo
 jaws and the plate under the apron bend along the layers, not across them.
 
 Before writing, the part is turned back over the way a hand would and set on the apron as sweep_stand.py draws it. It
-must touch the stand only where the ridge pinches, stop at the apron's end, rest on the apron's top face, not slide
-sideways, and keep clear of the strap and its slots, the board's zip ties, the cable's path, the adapter board, the
-lidar and a 60 mm tripod head. The phone must fit the cup, stay in it, take the USB-C plug through the notch and rise no
+must touch the stand only where the ridges pinch, stop at the apron's end, rest on the apron's top face, not slide
+sideways, keep clear of the strap and its slots, the board's zip ties, the cable's path, the adapter board, the lidar
+and a 60 mm tripod head, and slide on and off without meeting the strap's run under the apron. The phone must fit the cup, stay in it, take the USB-C plug through the notch and rise no
 higher than the plate; the cable to buy must reach with some to spare; and, sliced as it prints, no layer may overhang
 the one below by more than 45 degrees.
 """
@@ -89,11 +91,14 @@ GROOVE_W, GROOVE_D = 5.0, 5.0      # the cable groove down the head: its width a
 WRAP_CLR, WRAP_D = 0.25, 4.5       # the wraps round the apron's corners: room, and how far back past the end they reach
 STRAP_ROOM = 4.5                   # under the apron, room for the strap: two turns of it (2 * STRAP_SIZE[1]) and 0.5 mm
 GRIP_T = 1.6                       # the plate under the apron
-RIDGE_CLEAR = 4.5                  # the ridge on its tip stops this far short of the strap's slots (so the plate reaches
+RIDGE_CLEAR = 4.5                  # the ridges on its tip stop this far short of the strap's slots (so the plate reaches
                                    # 24 mm back from the apron's end as drawn)
-PINCH = 0.15                       # the ridge on its tip stands this far above the apron's underside: the grip. A printed
+PINCH = 0.15                       # the ridges on its tip stand this far above the apron's underside: the grip. A printed
                                    # gap comes out about 0.1 to 0.2 mm small, so expect 0.25 to 0.35 mm of squeeze
 RIDGE_W, RIDGE_CH = 3.0, 1.2       # the ridge's width, and the 45-degree lead-in on both its edges
+RIDGE_SIDE = 2.0                   # the ridge's middle is cut away to this far past the strap slots' outer edges, its
+                                   # sides rising at 45 degrees, so the strap's run under the apron passes between the two
+                                   # ridges as the cradle slides on and off
 LAYER = 0.2                        # the layer height the overhang check slices at
 TRIPOD_HEAD = 60.0                 # the tripod head under the boss: 60 mm across, taken any way round
 TURRET_Z = (34.05, 53.55)          # the turret's bottom and top in the lidar model: the beam is between them
@@ -108,9 +113,10 @@ SLOT_X1 = st.STRAP_X + st.STRAP[0] / 2                    # the strap slots' out
 SLOT_Y0, SLOT_Y1 = st.STRAP_Y - st.STRAP[1] / 2, st.STRAP_Y + st.STRAP[1] / 2
 # the top jaws' inner ends run at 45 degrees (so they print) and pass JAW_CLEAR from the strap slots' outer far corners
 X_IN = math.ceil((SLOT_X1 + SLOT_Y1 - E + JAW_CLEAR * math.sqrt(2)) * 10) / 10
+RIDGE_X0 = SLOT_X1 + RIDGE_SIDE    # where each ridge starts, rising out of the plate at 45 degrees
 Z_GRIP = -APRON_T - STRAP_ROOM     # the plate under the apron: its top face
 Z_LOW = Z_GRIP - GRIP_T            # and its underside, the bottom of the head
-Y_TIP = SLOT_Y0 - RIDGE_CLEAR - RIDGE_W                   # its tip, where the ridge is
+Y_TIP = SLOT_Y0 - RIDGE_CLEAR - RIDGE_W                   # its tip, where the ridges are
 GRIP_L = E - Y_TIP
 SIN, COS, TAN = (f(math.radians(LEAN)) for f in (math.sin, math.cos, math.tan))
 
@@ -219,11 +225,17 @@ def clip(pinch=PINCH):
     # the wraps round the apron's corners, from the plate under the apron up to the top jaws
     wrap = prism_z(wrap_outline(), Z_GRIP - 0.01, 0.01)
     add += [wrap, mirror_x(wrap)]
-    # the plate under the apron, below the strap, and the ridge across its tip, with a lead-in either way
+    # the plate under the apron, below the strap, and a ridge across its tip, with a lead-in either way
     add.append(prism_x([(Y_TIP, Z_GRIP), (E + 0.5, Z_GRIP), (E + 0.5, Z_LOW), (Y_TIP, Z_LOW)], -X_OUT, X_OUT))
     zt = -APRON_T + pinch
-    add.append(prism_x([(Y_TIP, Z_GRIP - 0.01), (Y_TIP + RIDGE_W, Z_GRIP - 0.01), (Y_TIP + RIDGE_W, zt - RIDGE_CH),
-                        (Y_TIP + RIDGE_W - RIDGE_CH, zt), (Y_TIP + RIDGE_CH, zt), (Y_TIP, zt - RIDGE_CH)], -X_OUT, X_OUT))
+    ridge = prism_x([(Y_TIP, Z_GRIP - 0.01), (Y_TIP + RIDGE_W, Z_GRIP - 0.01), (Y_TIP + RIDGE_W, zt - RIDGE_CH),
+                     (Y_TIP + RIDGE_W - RIDGE_CH, zt), (Y_TIP + RIDGE_CH, zt), (Y_TIP, zt - RIDGE_CH)], -X_OUT, X_OUT)
+    # its middle cut away round the strap's run under the apron, the cut's sides at 45 degrees so each ridge's inner end
+    # grows out of the plate layer by layer as it prints: two ridges, one each side of the strap
+    h = zt - Z_GRIP + 1
+    gap = Manifold.hull_points([(s * (RIDGE_X0 + w), y, Z_GRIP + w) for s in (-1, 1) for w in (0, h)
+                                for y in (Y_TIP - 1, Y_TIP + RIDGE_W + 1)])
+    add.append(ridge - gap)
     return Manifold.batch_boolean(add, OpType.Add)
 
 
@@ -295,9 +307,9 @@ def fit_problems(printed):
     grip = used ^ stand
     ridge = box(-AX - 1, AX + 1, Y_TIP - 1e-3, Y_TIP + RIDGE_W + 1e-3, -APRON_T - 1e-3, -APRON_T + PINCH + 1e-3)
     if vol(grip ^ ridge) < 1e-3:
-        problems.append('the ridge doesn\'t reach the apron\'s underside: no grip')
+        problems.append('the ridges don\'t reach the apron\'s underside: no grip')
     if vol(grip - ridge) > 1e-3:
-        problems.append(f'it runs into the stand somewhere other than the ridge ({vol(grip - ridge):.2f} mm3)')
+        problems.append(f'it runs into the stand somewhere other than the ridges ({vol(grip - ridge):.2f} mm3)')
     # the positive stop: pushed 0.2 mm further on, the head meets the apron's end face
     if vol(loose.translate([0, -0.2, 0]) ^ stand ^ box(-AX, AX, E - 0.25, E, -APRON_T + 0.1, -0.1)) < 0.5:
         problems.append('nothing stops it at the apron\'s end')
@@ -319,6 +331,14 @@ def fit_problems(printed):
     hit = vol(used ^ strap)
     if hit > 1e-3:
         problems.append(f'it runs into the strap or comes within {JAW_CLEAR:g} mm of its slots ({hit:.2f} mm3)')
+    # on the way on and off: slid back out along +y, as far as the ridges travel under the apron and on past its end, it
+    # never meets the closed strap's run under the apron (two turns, between the slots' outer edges)
+    run = box(-SLOT_X1, SLOT_X1, SLOT_Y0, SLOT_Y1, -APRON_T - turns, -APRON_T)
+    for d in np.arange(0.5, GRIP_L + 1.0, 0.5):
+        hit = vol(used.translate([0, d, 0]) ^ run)
+        if hit > 1e-3:
+            problems.append(f'sliding on or off, {d:g} mm short of home, it runs into the strap under the apron ({hit:.1f} mm3)')
+            break
     # the board's two zip ties: their slots and JAW_CLEAR round them, a tie's head below the apron and its loop above
     ties = [CrossSection.square([st.TIE[0], st.TIE[1]]).translate([sx * st.BOARD_TIES_X - st.TIE[0] / 2, ty - st.TIE[1] / 2])
             for ty in st.BOARD_TIES_Y for sx in (-1, 1)]

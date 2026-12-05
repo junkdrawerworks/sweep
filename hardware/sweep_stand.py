@@ -29,7 +29,8 @@ The STLs are written upside down, the way they print: the plate's top face (the 
 build plate, so it comes out flat, and the nut slot's roof is a short bridge. Upside down means turned over (a
 rotation), never mirrored: a mirror image passes every other check but puts the cable opening on the wrong side of the
 feet, and the first export was one. So before writing, each part is turned back over the way a hand would and must
-have a hole under each foot, room for an M3 in each, and nothing under the sockets or the motor's plug beside them.
+have the plate (not the boss) on top, a hole under each foot, room for an M3 in each, and nothing under the sockets or
+the motor's plug beside them, down below the groove's floor.
 
 The adapter board lies on the apron with its 7-pin end under the lidar's edge, 20 mm nearer the lidar than it first
 was, so the strap can grip the USB cable itself, past the plug's moulded end, rather than the moulding. The board's size,
@@ -234,7 +235,12 @@ def fit_problems(printed):
     used = printed.rotate([180, 0, 0])
     used = used.translate([0, 0, -used.bounding_box()[5]])  # the lidar's face up, at z = 0
     z = -1.0                                                 # inside the plate, just under that face
-    problems = [f'no hole under the foot at ({x:g}, {y:g})' for x, y in FEET if solid_at(used, x, y, z)]
+    problems = []
+    # the lidar's face must be the one on the build plate: turned back over, the plate is on top, not the boss. A part
+    # exported the right way up and mirrored would otherwise pass the probes below, which would then sit in the boss
+    if not all(solid_at(used, x, y, -0.5) for x, y in ((33.0, 0.0), (-46.0, 0.0), (0.0, -32.0))):
+        problems.append('the lidar\'s face isn\'t on the build plate (exported the right way up, or a mirror image?)')
+    problems += [f'no hole under the foot at ({x:g}, {y:g})' for x, y in FEET if solid_at(used, x, y, z)]
     for x, y in FEET:
         ring = [(x + 1.4 * np.cos(t), y + 1.4 * np.sin(t)) for t in np.linspace(0, 2 * np.pi, 12, endpoint=False)]
         if any(solid_at(used, px, py, z) for px, py in ring):
