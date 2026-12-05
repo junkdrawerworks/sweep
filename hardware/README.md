@@ -19,6 +19,10 @@ had one 7-pin socket under a cover on a long side; `LIDAR = '2014'` in the scrip
   adapter board's size, its sockets, the USB plug's moulding and the board's place are parameters at the top
   (estimates until the guide's step 1.4 measures them); the board ties, the strap's slots and the apron's length
   follow from them.
+- `sweep-cradle.stl`, optional: a phone cradle that clips onto the apron's end, 85 × 65 × 167 mm (about 1¼ hours,
+  60 g). See below.
+- `sweep_cradle.py`: makes it, `python3 hardware/sweep_cradle.py`, from the stand script's numbers, so run that one
+  first if the stand changes.
 
 **Printing.** PLA or PETG, the same for both parts, 0.2 mm layers (finer is fine, not coarser), 3 walls, 20% infill,
 no supports. Leave each part as it lands on the plate: the face the lidar stands on prints against the build plate, so
@@ -74,3 +78,26 @@ and refuses to write a stand whose ties would cross a socket, whose strap would 
 would run into the lidar. Step 1.4 measures them, and the stand gets re-exported. Nobody has
 tried the stand on a real lidar yet; the fit test is there to find out cheaply. Stands printed before 5 Dec 2026 were
 drawn for the original lidar and won't fit the current one.
+
+**The phone cradle (optional).** For measuring with the Pixel: it holds the phone on the tripod, so you can step out of
+the room during a look instead of crouching beside the lidar with the phone on its short cable. It slides straight onto
+the apron's end until the end stops against its head. Two stiff top jaws lie on the apron's top face, one each side of
+the strap's slots and 3 mm or more clear of them; a 1.6 mm plate passes under the apron, 4.5 mm below it so the strap
+fits between, and a ridge across its tip stands 0.15 mm into the apron's underside as drawn (about 0.25 to 0.35 mm once
+printed). The plate bends to let it by, which is the grip: a firm push on, a firm pull off. The head wraps the apron's
+two rounded corners, so it can't slide sideways. Below it a back plate leans back 6°, and the phone rests on it screen
+out, its bottom edge in a cup with a front lip, side lips and a notch in the floor, open to the front, for the USB-C plug
+and cable. The phone's top sits 1 mm below the plate's top face and the jaws 2.4 mm above it; the beam is 34 mm or more
+up, at the turret, so nothing comes near it. The cable runs from the board under the strap, over the apron's end into a
+groove in the head, down behind the cradle and round under the cup to the plug: about 26 cm taut, end to end, so buy a
+30 cm USB-C to micro-USB cable. Print it as it lands, standing on its side: every slope is 45° or steeper, so no
+supports and no bridges, and the jaws and the grip plate bend along their layers. PLA (PETG grips more lightly), 0.2 mm
+layers, 3 walls, 20%. Turn the tripod so the apron points between two legs, and level the head again with the phone in.
+It's drawn for a Pixel 11 Pro in a typical case, about 77 × 160 × 12.5 mm, an estimate: `PHONE_W`, `PHONE_L` and
+`PHONE_T` at the top of the script take the measured size (the guide's step 1.4), and the checks say if it no longer
+fits. Before writing, the script turns the part back over and sets it on the stand as `sweep_stand.py` draws it: it
+must touch the stand only at the ridge, stop at the apron's end, rest on the apron, not slide sideways, keep clear of the
+strap and its slots, the board's ties, the cable's path, the board, the lidar and a 60 mm tripod head; the phone must
+fit the cup and stay in it with its plug clear and its top below the plate; the cable must reach; and, sliced layer by
+layer as it prints, nothing may overhang more than 45°. Nobody has printed it yet: the grip on the apron is the part to
+try first.
