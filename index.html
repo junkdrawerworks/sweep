@@ -56,6 +56,15 @@
         </div>
       </section>
 
+      <section class="floors" id="floors-sec" aria-labelledby="floors-h" hidden>
+        <div class="house-head">
+          <h3 id="floors-h">Floor plans</h3>
+          <button type="button" id="floor-new" class="quiet">New floor plan</button>
+        </div>
+        <p class="small" id="floors-empty">Put saved rooms together into one plan of the floor: join them at the doorways they share, or drag them into place.</p>
+        <ul id="floor-list" class="room-list"></ul>
+      </section>
+
       <section class="house" aria-labelledby="house-h">
         <div class="house-head">
           <h3 id="house-h">Rooms to measure</h3>
@@ -137,7 +146,7 @@
             <span class="area" id="area"></span>
           </div>
           <div class="notice" id="notice" role="status" hidden></div>
-          <div class="plan-wrap"><div id="plan-svg" class="plan-svg"></div></div>
+          <div class="plan-wrap editable"><div id="plan-svg" class="plan-svg" tabindex="0" aria-label="The plan. Tap an edge to fix it; tap a piece of furniture to pick it up, then drag it."></div></div>
           <div class="row wrap">
             <button type="button" id="second" class="secondary">Second look</button>
             <button type="button" id="save" class="primary">Save room</button>
@@ -155,6 +164,30 @@
             <h3 id="openings-h">Openings</h3>
             <ul id="openings" class="walls"></ul>
           </section>
+          <section aria-labelledby="fixes-h" id="fixes-sec">
+            <h3 id="fixes-h">Fixes</h3>
+            <ol id="fixes" class="walls fixes"></ol>
+            <div class="row wrap">
+              <button type="button" id="fix-open" class="secondary">Fix an edge</button>
+              <button type="button" id="fix-undo" class="secondary" hidden>Undo</button>
+            </div>
+            <p class="small">Tap an edge of the drawing to set it as a wall, door, window or mirror, or to lock a wall to your tape. Fixes are for this room only, and stay with it.</p>
+          </section>
+          <section aria-labelledby="plan-furniture-h" id="plan-furniture-sec">
+            <h3 id="plan-furniture-h">Furniture</h3>
+            <ul id="plan-pieces" class="walls"></ul>
+            <p id="plan-pieces-empty" class="small">Try your own furniture in the room: a sofa, a bed, a rug, or any size you type.</p>
+            <div id="plan-piece-tools" class="piece-tools" hidden>
+              <dl id="plan-piece-clear" class="kv clear"></dl>
+              <p id="plan-piece-warn" class="warn" hidden></p>
+              <div class="row">
+                <button type="button" id="plan-piece-turn" class="secondary">Turn</button>
+                <button type="button" id="plan-piece-remove" class="quiet danger">Remove</button>
+              </div>
+            </div>
+            <button type="button" id="plan-piece-add" class="secondary">Add furniture</button>
+            <p id="plan-pieces-hint" class="small" hidden>Tap a piece to pick it up, then drag it: it settles against a wall it’s close to. With a keyboard, arrow keys move it and R turns it.</p>
+          </section>
           <section aria-labelledby="materials-h" id="materials-sec">
             <h3 id="materials-h">Materials</h3>
             <dl id="materials" class="kv materials"></dl>
@@ -164,7 +197,7 @@
                 <select id="mat-waste"><option value="0">None</option><option value="5">5%</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option></select>
               </label>
             </div>
-            <p class="small">Sweep can’t tell a door from a window, so every opening is left out of the baseboard, and out of the walls full height.</p>
+            <p class="small" id="mat-note">Sweep can’t tell a door from a window, so every opening is left out of the baseboard, and out of the walls full height.</p>
             <button type="button" id="mat-copy" class="quiet">Copy the figures</button>
           </section>
           <section aria-labelledby="export-h" id="export-sec">
@@ -187,7 +220,7 @@
 
     <section id="sheet" class="screen" hidden>
       <div class="bar">
-        <button type="button" class="back" data-go="home">Rooms</button>
+        <button type="button" class="back" id="sheet-back" data-go="home">Rooms</button>
         <span class="bar-title">Sheet</span>
       </div>
       <div class="sheet-grid">
@@ -198,7 +231,7 @@
             <label><input type="radio" name="paper" value="letter"> Letter</label>
             <label><input type="radio" name="paper" value="a4"> A4</label>
           </fieldset>
-          <fieldset class="chips">
+          <fieldset class="chips" id="sheet-rooms-f">
             <legend>Rooms on it</legend>
             <div id="sheet-rooms" class="chip-row"></div>
           </fieldset>
@@ -212,6 +245,86 @@
           <p class="small">Every room at one scale, with a table of sizes and the total. Print at 100% (Actual size) for the scale to hold; the tape along the top of the sheet shows whether it did.</p>
         </div>
         <div class="sheet-paper"><div id="sheet-page" class="sheet-page"></div></div>
+      </div>
+    </section>
+
+    <section id="floor" class="screen" hidden>
+      <div class="bar">
+        <button type="button" class="back" data-go="home">Rooms</button>
+        <input id="floor-name" class="name-input" aria-label="Floor plan name" maxlength="40" autocomplete="off">
+      </div>
+      <div class="plan-grid">
+        <div class="plan-main">
+          <div class="summary">
+            <span class="tape-label" id="floor-size">–</span>
+            <span class="area" id="floor-area"></span>
+          </div>
+          <div class="notice" id="floor-notice" role="status" hidden></div>
+          <div class="plan-wrap editable"><div id="floor-svg" class="plan-svg" tabindex="0" aria-label="The floor plan. Tap a room to pick it up, then drag it; it snaps to the walls beside it."></div></div>
+          <p class="empty" id="floor-empty">Add rooms from the list: each goes beside the last. Then join them at a doorway, or drag them into place.</p>
+          <div id="floor-tools" class="floor-tools" hidden>
+            <p class="small"><strong id="floor-picked"></strong> is picked up. Drag it, or use the arrow keys; it snaps to the nearest wall of a room already placed, across an inside wall or in line with one. Two captures that overlap are drawn as one room.</p>
+            <div class="row">
+              <button type="button" id="floor-turn" class="secondary">Turn</button>
+              <button type="button" id="floor-remove" class="quiet">Take off the floor</button>
+            </div>
+          </div>
+        </div>
+        <div class="plan-side">
+          <section aria-labelledby="floor-join-h" id="floor-join" hidden>
+            <h3 id="floor-join-h">Join at a doorway</h3>
+            <label class="field"><span id="join-a-label">Doorway</span> <select id="join-a"></select></label>
+            <label class="field">The doorway it meets <select id="join-b"></select></label>
+            <button type="button" id="join" class="primary">Join</button>
+            <p class="small" id="join-none" hidden></p>
+            <p class="small">The room picked turns to face the other and lines up with it, across an inside wall. You can also tap the dots on the drawing.</p>
+          </section>
+          <section aria-labelledby="floor-rooms-h">
+            <h3 id="floor-rooms-h">Rooms on this floor</h3>
+            <ul id="floor-rooms" class="walls floor-rooms"></ul>
+          </section>
+          <section aria-labelledby="floor-add-h" id="floor-add-sec">
+            <h3 id="floor-add-h">Add a room</h3>
+            <div id="floor-add" class="chip-row"></div>
+          </section>
+          <section aria-labelledby="floor-figures-h">
+            <h3 id="floor-figures-h">Area</h3>
+            <dl id="floor-figures" class="kv materials"></dl>
+            <p class="small" id="floor-estimate"></p>
+            <div class="mat-inputs">
+              <label class="field">Inside walls <input id="floor-inner" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+              <label class="field">Outside walls <input id="floor-outer" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+            </div>
+          </section>
+          <section aria-labelledby="floor-furniture-h">
+            <h3 id="floor-furniture-h">Furniture</h3>
+            <ul id="floor-pieces" class="walls"></ul>
+            <p id="floor-pieces-empty" class="small">Furniture you add here stays with the room it stands in.</p>
+            <div id="floor-piece-tools" class="piece-tools" hidden>
+              <dl id="floor-piece-clear" class="kv clear"></dl>
+              <p id="floor-piece-warn" class="warn" hidden></p>
+              <div class="row">
+                <button type="button" id="floor-piece-turn" class="secondary">Turn</button>
+                <button type="button" id="floor-piece-remove" class="quiet danger">Remove</button>
+              </div>
+            </div>
+            <button type="button" id="floor-piece-add" class="secondary">Add furniture</button>
+            <p id="floor-pieces-hint" class="small" hidden>Tap a piece to pick it up, then drag it. Arrow keys move it and R turns it.</p>
+          </section>
+          <section aria-labelledby="floor-export-h">
+            <h3 id="floor-export-h">Export</h3>
+            <div class="row wrap">
+              <span id="floor-export" class="row wrap inline">
+                <button type="button" class="secondary" id="floor-png">Image</button>
+                <button type="button" class="secondary" id="floor-svgx">Drawing</button>
+                <button type="button" class="secondary" id="floor-dxf">CAD file</button>
+              </span>
+              <button type="button" class="secondary" id="floor-sheet">Sheet</button>
+            </div>
+            <p class="small">The whole floor, with each room’s walls measured, as an image, a drawing, a DXF with every room's outline, or on the one-page sheet.</p>
+          </section>
+          <button type="button" id="floor-delete" class="quiet danger">Delete floor</button>
+        </div>
       </div>
     </section>
 
@@ -298,6 +411,52 @@
         <button value="close" class="quiet">Close</button>
         <button type="button" id="link-copy" class="secondary">Copy</button>
         <button type="button" id="link-share" class="primary" hidden>Share</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="fix-dlg" class="sheet" aria-labelledby="fix-h">
+    <form method="dialog">
+      <h2 id="fix-h">Fix the plan</h2>
+      <label class="field">Edge <select id="fix-edge"></select></label>
+      <p class="small" id="fix-what"></p>
+      <fieldset class="chips" id="fix-kinds">
+        <legend id="fix-kinds-legend">It’s a</legend>
+        <div class="chip-row">
+          <button type="button" class="chip" data-kind="wall" id="fix-wall">Wall</button>
+          <button type="button" class="chip" data-kind="door" id="fix-door">Door</button>
+          <button type="button" class="chip" data-kind="window" id="fix-window">Window</button>
+          <button type="button" class="chip" data-kind="mirror" id="fix-mirror">Mirror</button>
+          <button type="button" class="chip" data-kind="opening" id="fix-opening">Opening</button>
+        </div>
+      </fieldset>
+      <label class="field" id="fix-width-f">Width <input id="fix-width" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <h3 id="fix-lock-h">Lock this wall to the tape</h3>
+      <p class="small" id="fix-run"></p>
+      <div class="row">
+        <input id="fix-len" class="grow" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-labelledby="fix-lock-h" placeholder="12' 4&quot;">
+        <button type="button" id="fix-lock" class="secondary">Lock</button>
+        <button type="button" id="fix-unlock" class="quiet" hidden>Unlock</button>
+      </div>
+      <p class="small" id="fix-msg"></p>
+      <div class="row end"><button value="close" class="quiet">Close</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="piece-dlg" class="sheet" aria-labelledby="piece-h">
+    <form method="dialog">
+      <h2 id="piece-h">Add furniture</h2>
+      <div id="piece-presets" class="chip-row presets"></div>
+      <h3>Or type a size</h3>
+      <label class="field">Name <input id="piece-name" maxlength="30" autocomplete="off" placeholder="Bookcase"></label>
+      <div class="mat-inputs">
+        <label class="field">Width <input id="piece-w" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <label class="field">Depth <input id="piece-d" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      </div>
+      <p class="small" id="piece-msg"></p>
+      <div class="row end">
+        <button value="cancel" class="quiet">Cancel</button>
+        <button type="button" id="piece-ok" class="primary">Add</button>
       </div>
     </form>
   </dialog>

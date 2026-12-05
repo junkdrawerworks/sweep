@@ -237,6 +237,41 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 16px; }
 .mat-inputs .field { margin-bottom: 8px; font-size: 15px; }
 #mat-copy { padding-inline: 0; }
 
+/* drawings you can touch: a finger scrolls the page unless what it lands on is picked up (js/board.js) */
+.plan-svg[tabindex] { touch-action: pan-y pinch-zoom; border-radius: 3px; }
+.plan-svg.grab { touch-action: none; cursor: grab; }
+.plan-svg[tabindex]:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+/* room at the screen's sides on a phone, clear of Android's back gesture */
+@media (pointer: coarse) and (max-width: 560px) { .plan-wrap.editable { margin-inline: 8px; } }
+
+/* fixes and furniture */
+.fixes li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 4px; }
+.fixes li.missed span { color: var(--ink-2); }
+.fixes li > span { flex: 1 1 auto; min-width: 0; }
+.fixes li .quiet { min-height: 40px; padding: 6px 8px; flex: none; width: auto; }
+.walls .pname { font-weight: 600; }
+.piece-tools { border-left: 3px solid var(--tape); padding: 4px 0 2px 12px; margin: 10px 0; }
+.piece-tools .row { margin: 6px 0; }
+.clear { margin: 4px 0; }
+.warn { color: var(--mark); font-weight: 600; margin: 4px 0 8px; }
+button.chip { background: none; color: var(--ink); min-height: 40px; }
+button.chip:hover { background: var(--grid); }
+button.chip[aria-pressed="true"] { border-color: var(--ink); background: var(--tape); color: var(--tape-ink); }
+.chip .sub { color: var(--ink-2); font-weight: 400; font-family: var(--body); font-size: 14px; }
+.presets { margin-bottom: 16px; }
+.grow { flex: 1 1 auto; min-width: 0; font-weight: 400; padding: 10px 12px; border-radius: 8px; border: 1.5px solid var(--ink-2); background: var(--paper); }
+.inline { display: contents; }
+
+/* floors */
+.floors { border-top: 1px solid var(--rule); margin-top: 22px; padding-top: 12px; }
+.floors .room-list { margin-top: 4px; }
+.floor-rooms li { display: flex; flex-wrap: wrap; align-items: center; }
+.floor-rooms li button:first-child { flex: 1 1 100%; min-width: 0; }
+.floor-rooms li .quiet { flex: none; min-height: 40px; padding: 0 4px 8px; font-size: 15px; width: auto; }
+.floor-tools { margin-top: 10px; }
+#floor-join .primary { width: 100%; }
+#floor-delete { margin-top: 6px; }
+
 /* the sheet */
 .sheet-grid { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 900px) { .sheet-grid { grid-template-columns: minmax(300px, 1fr) minmax(0, 1.4fr); align-items: start; } .sheet-paper { position: sticky; top: 12px; } }

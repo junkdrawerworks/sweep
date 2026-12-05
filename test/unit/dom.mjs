@@ -72,7 +72,7 @@ export async function loadApp(opts = {}) {
   const document = {
     getElementById: $,
     querySelectorAll(sel) {
-      if (sel === '.screen') return ['home', 'scan', 'plan', 'sheet', 'shared'].map($);
+      if (sel === '.screen') return ['home', 'scan', 'plan', 'sheet', 'shared', 'floor'].map($);
       if (sel === '[data-go]') return [scanBack, planBack];
       if (sel.startsWith('input[name="units"]')) return units;
       if (sel === '[data-export]') return exportsEls;

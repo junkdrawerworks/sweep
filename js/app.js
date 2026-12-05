@@ -7,14 +7,22 @@ import { makePlan, SETTINGS as PLAN } from './plan.js';
 import { SimLidar, SAMPLE_ROOMS, simulateLooks } from './sim.js';
 import { planSvg, drawRadar, SCREEN } from './render.js';
 import { fmtLength, fmtArea, fmtSize, parseLength } from './units.js';
-import { loadSettings, saveSettings, listRooms, loadRoom, saveRoom, saveIndex, deleteRoom, newId, readHouse } from './store.js';
-import { imageBlob, drawingSvg, dxf, backup, backupFile, readBackup, fileName, download } from './export.js';
+import { loadSettings, saveSettings, listRooms, loadRoom, saveRoom, saveIndex, deleteRoom, newId, readHouse, listFloors, saveFloors, putRoom } from './store.js';
+import { imageBlob, drawingSvg, dxf, backup, backupFile, readBackup, readBackupFloors, fileName, download } from './export.js';
 import { makeCues } from './cues.js';
 import { across as acrossOf } from './across.js';
 import { previewLook, previewOf } from './preview.js';
 import { materials, materialsRows, materialsText, CEILING, WASTE } from './materials.js';
 import { shapeOf, planFromShape, checkShape, encodeLink, decodeLink, canLink } from './shape.js';
 import { layoutSheet, sheetSvg, sheetPdf, PAPER } from './sheet.js';
+import { applyEdits, checkEdits, kindEdit, addEdit, lockEdit, editText, fitOnEdge, wallNumber, WHY } from './edits.js';
+import { checkPieces, middleOf } from './furniture.js';
+import { furniturePanel } from './furniture-ui.js';
+import { setupFloor, floorModel } from './floor-ui.js';
+import { makeBoard, toSegment } from './board.js';
+import { guardEdges } from './edge-guard.js';
+import { WINDOW } from './materials.js';
+import { WALLS } from './floor.js';
 
 const $ = id => document.getElementById(id);
 const settings = loadSettings();
@@ -41,6 +49,10 @@ const state = {
   preview: null, // the outline Sweep would draw from them (js/preview.js)
   held: null, // Across figures held with Hold
   linked: null, // rooms from a plan link on the From a link screen: { units, rooms: [{ name, shape, plan }] }
+  base: null, // the plan as Sweep made it, before the fixes by hand (js/edits.js)
+  missed: [], // fixes that couldn't be put back on this plan: [{ i, why }]
+  fix: null, // the edge being fixed: { k, at }
+  sheetFloor: null, // the floor the sheet is of, or null for the rooms
 };
 
 // ---------- small helpers ----------
@@ -71,6 +83,8 @@ function show(id) {
   else { const st = document.getElementById('print-page'); if (st) st.textContent = ''; } // other screens print as they are
   if (id === 'shared') renderShared();
   if (id !== 'shared' && state.linked) { state.linked = null; forgetHash(); }
+  if (id === 'floor') floorUI.render();
+  if (id !== 'sheet' && id !== 'floor') state.sheetFloor = null;
 }
 
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -89,8 +103,11 @@ const stamp = d => new Date(d).toLocaleDateString('en-US', { day: 'numeric', mon
 
 // A saved room's plan: from what the lidar saw, or, for a room saved from a plan link, from its drawing alone.
 function planOf(rec) {
-  if (rec.shape) return planFromShape(checkShape(rec.shape));
-  return makePlan(rec.looks.map(decodeLook), { correction: settings.correction, straighten: rec.straighten !== false });
+  const base = rec.shape ? planFromShape(checkShape(rec.shape))
+    : makePlan(rec.looks.map(decodeLook), { correction: settings.correction, straighten: rec.straighten !== false });
+  const plan = applyEdits(base, checkEdits(rec.edits)).plan;
+  plan.furniture = checkPieces(rec.furniture);
+  return plan;
 }
 
 // Can this browser share files of this kind (Android's share sheet, Windows' Share)?
@@ -160,7 +177,58 @@ function renderHome() {
   $('rooms-tools').hidden = !rooms.length;
   $('link-all').hidden = !canLink();
   renderHouse(rooms);
+  renderFloors(rooms);
 }
+
+// ---------- floors: rooms placed together ----------
+
+// The floors on Rooms, each with a small drawing of its rooms where they're placed.
+function renderFloors(rooms) {
+  const floors = listFloors();
+  $('floors-sec').hidden = !rooms.length && !floors.length;
+  $('floors-empty').hidden = floors.length > 0;
+  $('floor-list').hidden = !floors.length;
+  $('floor-new').disabled = !rooms.length;
+  const list = $('floor-list');
+  list.innerHTML = '';
+  const byId = new Map(rooms.map(r => [r.id, r]));
+  for (const f of floors) {
+    const placed = f.rooms.filter(pl => byId.has(pl.id));
+    const polys = placed.map(pl => (byId.get(pl.id).outline || []).map(q => { const c = rotateQ(q, pl.rot || 0); return [c[0] + (pl.x || 0), c[1] + (pl.y || 0)]; }));
+    const li = document.createElement('li');
+    const a = document.createElement('a');
+    a.href = `#floor=${f.id}`;
+    a.innerHTML = `<span class="thumb">${thumbMany(polys)}</span><span><span class="room-name"></span><span class="room-meta"></span></span>`;
+    a.querySelector('.room-name').textContent = f.name;
+    a.querySelector('.room-meta').textContent = placed.length ? plural(placed.length, 'room', 'rooms') : 'No rooms on it yet';
+    a.addEventListener('click', e => { e.preventDefault(); openFloor(f.id); });
+    li.append(a);
+    list.append(li);
+  }
+}
+const rotateQ = (p, deg) => { const q = ((deg % 360) + 360) % 360; return q === 90 ? [-p[1], p[0]] : q === 180 ? [-p[0], -p[1]] : q === 270 ? [p[1], -p[0]] : p; };
+function thumbMany(polys) {
+  const all = polys.flat();
+  if (all.length < 3) return '';
+  const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
+  const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys);
+  const s = Math.min(68 / (maxx - minx || 1), 52 / (maxy - miny || 1));
+  const ox = (76 - (maxx - minx) * s) / 2, oy = (60 - (maxy - miny) * s) / 2;
+  return `<svg viewBox="0 0 76 60" aria-hidden="true">${polys.filter(P => P.length >= 3).map(P => `<polygon points="${P.map(p => `${(ox + (p[0] - minx) * s).toFixed(1)},${(oy + (maxy - p[1]) * s).toFixed(1)}`).join(' ')}" style="fill:var(--room);stroke:var(--ink);stroke-width:1.6;stroke-linejoin:miter"/>`).join('')}</svg>`;
+}
+
+function openFloor(id) {
+  if (!floorUI.open(id)) { toast('That floor plan is missing.'); return; }
+  show('floor');
+}
+
+$('floor-new').addEventListener('click', () => {
+  const names = new Set(listFloors().map(f => f.name.toLowerCase()));
+  let name = 'Floor plan';
+  for (let n = 2; names.has(name.toLowerCase()); n++) name = `Floor plan ${n}`;
+  const f = floorUI.create(name);
+  openFloor(f.id);
+});
 
 // ---------- the house list: the rooms to measure, in order ----------
 
@@ -622,7 +690,14 @@ function finishLook(c) {
 
 function computePlan() {
   const r = state.room;
-  state.plan = r.shape ? planFromShape(r.shape) : makePlan(r.looks, { correction: settings.correction, straighten: r.straighten !== false });
+  state.base = r.shape ? planFromShape(r.shape) : makePlan(r.looks, { correction: settings.correction, straighten: r.straighten !== false });
+  // the fixes made by hand, played back on what Sweep drew; and the furniture, which the drawing and exports carry
+  r.edits ||= [];
+  r.furniture ||= [];
+  const { plan, missed } = applyEdits(state.base, r.edits);
+  plan.furniture = r.furniture;
+  state.plan = plan;
+  state.missed = missed;
   state.highlight = -1;
 }
 
@@ -659,11 +734,11 @@ function renderPlan() {
     ? `From a plan link: the drawing only, so it can’t be re-planned or checked against a tape. Perimeter ${fmtLength(p.perimeter, units())}.`
     : `${plural(r.looks.length, 'look', 'looks')}, ${plural(turns, 'turn', 'turns')} of the lidar. Perimeter ${fmtLength(p.perimeter, units())}; ${Math.round(p.seenShare * 100)}% of it seen, the rest inferred.`;
   const notes = r.shape ? [] : noticeText(p, r.looks.length);
+  const missed = missedText();
+  if (missed) notes.push(missed);
   $('notice').hidden = !notes.length;
   $('notice').innerHTML = notes.map(t => `<p>${t}</p>`).join('');
-  const box = $('plan-svg');
-  const w = Math.max(280, Math.round(box.clientWidth || 360));
-  box.innerHTML = planSvg(p, { width: w, height: w, units: units(), points: settings.points, highlight: state.highlight });
+  drawPlan();
   // walls
   const walls = $('walls');
   walls.innerHTML = '';
@@ -674,7 +749,8 @@ function renderPlan() {
     b.setAttribute('aria-pressed', String(i === state.highlight));
     const bits = [];
     if (run.openings.length) bits.push(run.openings.length === 1 ? 'with an opening' : `with ${run.openings.length} openings`);
-    if (mostlyHidden(run)) bits.push('mostly hidden from the lidar');
+    if (run.locked) bits.push('locked to your tape');
+    else if (mostlyHidden(run)) bits.push('mostly hidden from the lidar');
     b.innerHTML = `<span><span>Wall ${i + 1}</span> <span class="sub"></span></span><span class="len"></span>`;
     b.querySelector('.sub').textContent = bits.join(', ');
     b.querySelector('.len').textContent = fmtLength(run.len, units());
@@ -693,7 +769,7 @@ function renderPlan() {
   p.runs.forEach((run, i) => run.openings.forEach(o => {
     const li = document.createElement('li');
     li.className = 'static';
-    li.innerHTML = `<span>In wall ${i + 1}</span><span class="len"></span>`;
+    li.innerHTML = `<span>${o.kind === 'door' ? 'Door' : o.kind === 'window' ? 'Window' : 'Opening'} in wall ${i + 1}</span><span class="len"></span>`;
     li.querySelector('.len').textContent = fmtLength(o.width, units());
     ops.append(li);
   }));
@@ -714,7 +790,241 @@ function renderPlan() {
   $('share-link').hidden = !canLink();
   $('export-sec').hidden = single;
   renderMaterials();
+  renderFixes();
+  planPanel.render();
 }
+
+// The plan's drawing, on its own: redrawn as a piece of furniture is dragged, with the drawing held still meanwhile.
+let planFrame = null;
+function drawPlan() {
+  const p = state.plan;
+  if (!p) return;
+  const box = $('plan-svg');
+  const w = Math.max(280, Math.round(box.clientWidth || 360));
+  box.innerHTML = planSvg(p, {
+    width: w, height: w, units: units(), points: settings.points, highlight: state.highlight, frame: planFrame,
+    edge: state.fix ? state.fix.k : -1, piece: planPanel.selected(), clear: planPanel.clearances(),
+  });
+  box.classList.toggle('grab', planPanel.selected() >= 0);
+}
+
+// ---------- fixing the plan by hand ----------
+
+function missedText() {
+  const m = state.missed;
+  if (!m || !m.length || !state.room?.edits) return null;
+  const list = m.map(x => `${editText(state.room.edits[x.i], state.plan, units())} (${WHY[x.why]})`).join('; ');
+  return m.length === 1
+    ? `One of your fixes doesn’t fit the plan now and is left out: ${list}. It stays under Fixes, in case the plan changes back.`
+    : `${m.length} of your fixes don’t fit the plan now and are left out: ${list}. They stay under Fixes, in case the plan changes back.`;
+}
+
+function renderFixes() {
+  const r = state.room;
+  r.edits ||= [];
+  const list = $('fixes');
+  list.innerHTML = '';
+  const missed = new Map((state.missed || []).map(m => [m.i, m.why]));
+  r.edits.forEach((ed, i) => {
+    const text = editText(ed, state.plan, units());
+    const li = document.createElement('li');
+    if (missed.has(i)) li.className = 'missed';
+    li.innerHTML = '<span></span>';
+    li.querySelector('span').textContent = missed.has(i) ? `${text} (left out: ${WHY[missed.get(i)]})` : text;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'quiet';
+    b.textContent = 'Remove';
+    b.setAttribute('aria-label', `Remove: ${text}`);
+    b.addEventListener('click', () => { r.edits.splice(i, 1); editsChanged(`Removed: ${text}.`); });
+    li.append(b);
+    list.append(li);
+  });
+  $('fix-undo').hidden = !r.edits.length;
+}
+
+// After an edit is added or taken away: the plan again, saved if the room is.
+function editsChanged(message) {
+  computePlan();
+  renderPlan();
+  if (state.saved) persist();
+  if (message) toast(message, 4500);
+}
+
+const OPEN = new Set(['opening', 'door', 'window']);
+const runOf = (p, e) => p.runs.find(r => r.edges.includes(e));
+const edgeMid = e => [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2];
+const KIND_WORD = { wall: 'wall', inferred: 'guessed', opening: 'opening', door: 'door', window: 'window' };
+const DOOR_WIDTH = { ft: 0.8128, m: 0.8 }; // 2' 8", or 80 cm
+
+function openFix(k, at) {
+  const p = state.plan;
+  if (!p || !p.edges[k]) return;
+  state.fix = { k, at: at || edgeMid(p.edges[k]) };
+  const sel = $('fix-edge');
+  sel.innerHTML = '';
+  p.edges.forEach((e, j) => {
+    const o = document.createElement('option');
+    o.value = String(j);
+    o.textContent = `Wall ${p.runs.indexOf(runOf(p, e)) + 1}: ${e.mirror ? 'mirror' : KIND_WORD[e.kind]}, ${fmtLength(e.len, units())}`;
+    sel.append(o);
+  });
+  $('fix-width').value = fmtLength(DOOR_WIDTH[units()], units());
+  showFix();
+  if (!$('fix-dlg').open) $('fix-dlg').showModal();
+  drawPlan();
+}
+
+function showFix() {
+  const p = state.plan, e = p.edges[state.fix.k];
+  const run = runOf(p, e), n = p.runs.indexOf(run) + 1;
+  const open = OPEN.has(e.kind) || !!e.mirror;
+  $('fix-edge').value = String(state.fix.k);
+  $('fix-what').textContent = open
+    ? `${fmtLength(e.len, units())} that Sweep saw through, or that was marked by hand. Say what it is.`
+    : e.kind === 'inferred'
+      ? `${fmtLength(e.len, units())} that Sweep guessed: a corner was hidden from the lidar. Say it’s a wall, or put a door, window or opening in it where you tapped.`
+      : `${fmtLength(e.len, units())} of wall the lidar saw. Put a door, window or opening in it where you tapped.`;
+  const now = e.mirror ? 'mirror' : e.kind;
+  for (const kind of ['wall', 'door', 'window', 'mirror', 'opening']) {
+    const b = $(`fix-${kind}`);
+    b.setAttribute('aria-pressed', String(now === kind));
+    b.hidden = kind === 'mirror' && !open;
+  }
+  $('fix-kinds-legend').textContent = open || e.kind === 'inferred' ? 'It’s a' : 'Put in a';
+  $('fix-width-f').hidden = open;
+  $('fix-lock-h').textContent = `Lock wall ${n} to the tape`;
+  $('fix-run').textContent = run.locked
+    ? `Wall ${n} is locked to ${fmtLength(run.locked, units())}. Lock it again to change it, or unlock it.`
+    : `Wall ${n} measures ${fmtLength(run.len, units())}. Type what your tape says and the plan stretches round it, for this room only. To correct every room’s distances, use the walls list instead.`;
+  $('fix-unlock').hidden = !run.locked;
+  $('fix-len').value = '';
+  $('fix-msg').textContent = '';
+}
+
+function closeFix() { if ($('fix-dlg').open) $('fix-dlg').close('close'); }
+
+// A new edit, played back at once: one that doesn't take (it can't, as a rule) is dropped and said so.
+function addFix(ed, says) {
+  state.room.edits.push(ed);
+  const i = state.room.edits.length - 1;
+  closeFix();
+  computePlan();
+  const miss = state.missed.find(m => m.i === i);
+  if (miss) {
+    state.room.edits.pop();
+    editsChanged(`Couldn’t do that: ${WHY[miss.why]}.`);
+    return;
+  }
+  editsChanged(says || `${editText(ed, state.plan, units())}.`);
+}
+
+function applyKind(kind) {
+  const p = state.plan, f = state.fix;
+  if (!f) return;
+  const e = p.edges[f.k];
+  const open = OPEN.has(e.kind) || !!e.mirror;
+  const now = e.mirror ? 'mirror' : e.kind;
+  if (now === kind) { closeFix(); return; }
+  if (open || kind === 'wall') { addFix(kindEdit(e, kind)); return; }
+  const w = parseLength($('fix-width').value, units());
+  if (!w || w < 0.3 || w > 6) { $('fix-msg').textContent = `Type its width, like ${units() === 'm' ? '80 cm' : '2\' 8"'}.`; return; }
+  const c = fitOnEdge(e, f.at, w);
+  if (!c) { $('fix-msg').textContent = `That’s wider than this stretch (${fmtLength(e.len, units())}).`; return; }
+  addFix(addEdit(e, c, w, kind));
+}
+
+// The locks on wall n, by where they point.
+const locksOn = (p, n) => state.room.edits.filter(ed => ed.t === 'len' && wallNumber(p, ed.at, ed.dir) === n);
+
+function lockWall() {
+  const p = state.plan, e = p.edges[state.fix.k];
+  let run = runOf(p, e);
+  const n = p.runs.indexOf(run) + 1;
+  const tape = parseLength($('fix-len').value, units());
+  if (!tape) { $('fix-msg').textContent = 'Type a length like 12\' 4" or 3.76 m.'; return; }
+  if (Math.abs(tape - run.len) > 0.5 * run.len) { $('fix-msg').textContent = 'That’s more than half the wall’s length away from Sweep’s figure. Measure the same wall, corner to corner.'; return; }
+  if (run.locked) {
+    // a new lock replaces the old one: the wall as it is without it
+    const mid = edgeMid(run), u = [run.b[0] - run.a[0], run.b[1] - run.a[1]];
+    const old = locksOn(p, n);
+    state.room.edits = state.room.edits.filter(ed => !old.includes(ed));
+    computePlan();
+    run = state.plan.runs.reduce((best, r) => {
+      const same = (r.b[0] - r.a[0]) * u[0] + (r.b[1] - r.a[1]) * u[1] > 0;
+      const d = Math.hypot(edgeMid(r)[0] - mid[0], edgeMid(r)[1] - mid[1]);
+      return same && (!best || d < best.d) ? { r, d } : best;
+    }, null)?.r || run;
+  }
+  addFix(lockEdit(run, tape), `Wall ${n} locked to ${fmtLength(tape, units())}.`);
+}
+
+$('fix-edge').addEventListener('change', e => { const k = +e.target.value; state.fix = { k, at: edgeMid(state.plan.edges[k]) }; showFix(); drawPlan(); });
+for (const kind of ['wall', 'door', 'window', 'mirror', 'opening']) $(`fix-${kind}`).addEventListener('click', () => applyKind(kind));
+$('fix-lock').addEventListener('click', lockWall);
+$('fix-len').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault?.(); lockWall(); } });
+$('fix-unlock').addEventListener('click', () => {
+  const p = state.plan, n = p.runs.indexOf(runOf(p, p.edges[state.fix.k])) + 1;
+  const old = locksOn(p, n);
+  state.room.edits = state.room.edits.filter(ed => !old.includes(ed));
+  closeFix();
+  editsChanged(`Wall ${n} unlocked.`);
+});
+$('fix-dlg').addEventListener('close', () => { state.fix = null; drawPlan(); });
+$('fix-open').addEventListener('click', () => {
+  const p = state.plan;
+  if (!p) return;
+  const k = p.edges.findIndex(e => OPEN.has(e.kind));
+  openFix(k >= 0 ? k : 0);
+});
+$('fix-undo').addEventListener('click', () => {
+  const r = state.room;
+  if (!r || !r.edits.length) return;
+  const ed = r.edits.pop();
+  editsChanged(`Undone: ${editText(ed, state.plan, units())}.`);
+});
+
+// ---------- furniture on the plan ----------
+
+const clean = f => ({ name: f.name, w: f.w, d: f.d, x: Math.round(f.x * 10000) / 10000, y: Math.round(f.y * 10000) / 10000, rot: f.rot || 0, ...(f.flat ? { flat: true } : {}) });
+const planPanel = furniturePanel({
+  $, prefix: 'plan', units, toast, redraw: () => drawPlan(),
+  host: {
+    pieces: () => state.room?.furniture || [],
+    walls: () => state.plan?.edges || [],
+    outlines: () => (state.plan ? [state.plan.outline] : []),
+    commit(i, f, save) { (state.room.furniture ||= [])[i] = clean(f); if (save && state.saved) persist(); },
+    remove(i) { state.room.furniture.splice(i, 1); if (state.saved) persist(); },
+    add(f) { (state.room.furniture ||= []).push(clean(f)); if (state.plan) state.plan.furniture = state.room.furniture; if (state.saved) persist(); },
+    where: () => middleOf(state.plan.outline),
+  },
+});
+
+// The drawing: tap an edge to fix it; tap a piece to pick it up, then drag it.
+const planBoard = makeBoard($('plan-svg'), {
+  pick(p) {
+    if (!state.plan) return null;
+    const i = planPanel.pick(p);
+    if (i >= 0) return { kind: 'piece', i };
+    let best = -1, bd = 26 / planBoard.pxPerM();
+    state.plan.edges.forEach((e, k) => { const d = toSegment(p, e.a, e.b); if (d < bd) { bd = d; best = k; } });
+    return best >= 0 ? { kind: 'edge', k: best, p } : null;
+  },
+  canDrag: (t, e) => t.kind === 'piece' && planPanel.canDrag(t.i, e),
+  tap(t) {
+    if (t?.kind === 'piece') { planPanel.select(planPanel.selected() === t.i ? -1 : t.i); return; }
+    if (planPanel.selected() >= 0) { planPanel.select(-1); return; }
+    if (t?.kind === 'edge') openFix(t.k, t.p);
+  },
+  start(t, p) {
+    const f = $('plan-svg').querySelector('svg')?.getAttribute('data-frame')?.split(',').map(Number);
+    if (f) planFrame = { ox: f[0], oy: f[1], s: f[2] };
+    planPanel.start(t.i, p);
+  },
+  move(t, p, from) { planPanel.move(t.i, p, from, planBoard.pxPerM()); },
+  drop(t, p) { planPanel.drop(t.i, p); planFrame = null; drawPlan(); },
+  key: e => planPanel.key(e),
+});
 
 // ---------- materials ----------
 
@@ -723,7 +1033,7 @@ const roomCeiling = () => state.room?.ceiling || settings.ceiling || CEILING[uni
 function renderMaterials() {
   const p = state.plan, r = state.room;
   if (!p || !r) return;
-  const m = materials(p, { ceiling: roomCeiling(), waste: settings.waste });
+  const m = materials(p, { ceiling: roomCeiling(), waste: settings.waste, windowHeight: WINDOW[units()] });
   const dl = $('materials');
   dl.innerHTML = '';
   for (const [k, v, note] of materialsRows(m, units())) {
@@ -734,6 +1044,9 @@ function renderMaterials() {
     dd.querySelector('.sub').textContent = note;
     dl.append(dt, dd);
   }
+  $('mat-note').textContent = m.windows
+    ? `Doors and openings are left out of the baseboard, and out of the walls full height. Windows keep the baseboard under them and come out of the walls ${fmtLength(m.windowHeight, units())} high.`
+    : 'Sweep can’t tell a door from a window, so every opening is left out of the baseboard, and out of the walls full height. Tap one on the drawing to mark it.';
   if (document.activeElement !== $('mat-ceiling')) $('mat-ceiling').value = fmtLength(roomCeiling(), units());
   $('mat-waste').value = String(Math.round(settings.waste * 100));
 }
@@ -751,6 +1064,8 @@ function persist() {
     ? { id: r.id, name: r.name, created: r.created, updated: r.updated, shape: r.shape, from: 'link' }
     : { id: r.id, name: r.name, created: r.created, updated: r.updated, straighten: r.straighten !== false, device: r.device, looks: r.looks.map(encodeLook) };
   if (r.ceiling) record.ceiling = r.ceiling;
+  if (r.edits?.length) record.edits = r.edits;
+  if (r.furniture?.length) record.furniture = r.furniture.map(clean);
   try {
     saveRoom(record, summaryOf(state.plan));
     state.saved = true;
@@ -766,12 +1081,15 @@ function openRoom(id) {
   if (!rec) { toast('That room is missing.'); return; }
   try {
     state.room = rec.shape ? { ...rec, shape: checkShape(rec.shape), looks: [] } : { ...rec, looks: rec.looks.map(decodeLook) };
+    state.room.edits = checkEdits(rec.edits);
+    state.room.furniture = checkPieces(rec.furniture);
   } catch {
     toast('That room’s data is damaged.');
     return;
   }
   state.saved = true;
   state.planFrom = 'home';
+  planPanel.select(-1);
   computePlan();
   show('plan');
   renderPlan();
@@ -786,21 +1104,38 @@ const LIMIT = 0.15;
 const mostlyHidden = run => !run.len || run.seen / run.len < 0.5;
 const GUESSED = 'Sweep had to guess most of this wall. Check a wall it saw end to end.';
 
+// The wall as the lidar measured it, before any fixes by hand: the base plan's wall running the same way, nearest it.
+function lidarRun(run) {
+  const base = state.base;
+  if (!base || base === state.plan) return run;
+  const m = [(run.a[0] + run.b[0]) / 2, (run.a[1] + run.b[1]) / 2], u = [run.b[0] - run.a[0], run.b[1] - run.a[1]];
+  let best = run, bd = Infinity;
+  for (const r of base.runs) {
+    const v = [r.b[0] - r.a[0], r.b[1] - r.a[1]];
+    if (u[0] * v[0] + u[1] * v[1] <= 0 || Math.abs(u[0] * v[1] - u[1] * v[0]) > 0.05 * Math.hypot(...u) * Math.hypot(...v)) continue;
+    const d = Math.abs((v[0] * (m[1] - r.a[1]) - v[1] * (m[0] - r.a[0])) / Math.hypot(...v));
+    if (d < bd) { bd = d; best = r; }
+  }
+  return best;
+}
+const LOCKED = 'This wall is locked to your tape, so it can’t check the lidar. Check another wall, or unlock it under Fixes.';
+
 let calRun = -1;
 function openCalibrate(i) {
   calRun = i;
-  const run = state.plan.runs[i];
+  const shown = state.plan.runs[i];
+  const run = lidarRun(shown);
   $('cal-h').textContent = `Check wall ${i + 1}`;
   $('cal-measured').textContent = fmtLength(run.len, units());
   $('cal-tape').value = '';
-  $('cal-result').textContent = mostlyHidden(run) ? GUESSED : '';
+  $('cal-result').textContent = shown.locked ? LOCKED : mostlyHidden(run) ? GUESSED : '';
   $('cal-apply').disabled = true;
   $('calibrate').showModal();
   $('cal-tape').focus();
 }
 
 function calFactor() {
-  const run = state.plan.runs[calRun];
+  const run = state.plan.runs[calRun] && lidarRun(state.plan.runs[calRun]);
   const tape = parseLength($('cal-tape').value, units());
   if (!run || !tape) return null;
   return tape / run.len;
@@ -808,7 +1143,8 @@ function calFactor() {
 
 $('cal-tape').addEventListener('input', () => {
   const say = (text, usable = false) => { $('cal-result').textContent = text; $('cal-apply').disabled = !usable; };
-  if (mostlyHidden(state.plan.runs[calRun])) { say(GUESSED); return; }
+  if (state.plan.runs[calRun]?.locked) { say(LOCKED); return; }
+  if (mostlyHidden(lidarRun(state.plan.runs[calRun]))) { say(GUESSED); return; }
   const f = calFactor();
   if (!f) { say('Type a length like 12\' 4" or 3.76 m.'); return; }
   const pct = (f - 1) * 100;
@@ -898,7 +1234,8 @@ $('reset').addEventListener('click', async () => {
 for (const b of document.querySelectorAll('[data-go]')) {
   b.addEventListener('click', () => {
     const onPlan = document.body.dataset.screen === 'plan';
-    const to = onPlan ? planBack() : b.dataset.go;
+    let to = onPlan ? planBack() : b.dataset.go;
+    if (document.body.dataset.screen === 'sheet' && state.sheetFloor) to = 'floor';
     if (onPlan && !state.saved && state.room) {
       if (Date.now() - state.discardArmed > 4000) {
         state.discardArmed = Date.now();
@@ -953,7 +1290,7 @@ $('mat-waste').addEventListener('change', e => { settings.waste = +e.target.valu
 $('mat-copy').addEventListener('click', async () => {
   const p = state.plan, r = state.room;
   if (!p || !r) return;
-  const text = materialsText(r.name, materials(p, { ceiling: roomCeiling(), waste: settings.waste }), units());
+  const text = materialsText(r.name, materials(p, { ceiling: roomCeiling(), waste: settings.waste, windowHeight: WINDOW[units()] }), units());
   toast(await copyText(text) ? 'Materials copied.' : 'Couldn’t copy here. Select the figures and copy them.');
 });
 $('straighten').addEventListener('change', e => {
@@ -974,6 +1311,7 @@ $('delete').addEventListener('click', e => {
   b.dataset.armed = '';
   b.textContent = 'Delete room';
   deleteRoom(state.room.id);
+  try { saveFloors(listFloors().map(f => ({ ...f, rooms: f.rooms.filter(r => r.id !== state.room.id), separate: (f.separate || []).filter(x => !x.includes(state.room.id)) }))); } catch { /* storage full: it's skipped when drawn */ }
   toast(`Deleted ${state.room.name}.`);
   state.room = null;
   state.saved = false;
@@ -1117,28 +1455,40 @@ addEventListener('hashchange', () => { if (/^#plan=/.test(location.hash)) openLi
 
 // ---------- the sheet: every room at one scale on one page ----------
 
-const plans = new Map(); // room id -> { at, plan }, so the sheet doesn't plan every room again on each change
+const plans = new Map(); // room id -> { at, plan }, so the sheet and floors don't plan every room again on each change
+// A saved room's record and plan (with its fixes and furniture), or null if it's gone or damaged.
+function planFor(id) {
+  const rec = loadRoom(id);
+  if (!rec) return null;
+  const at = `${rec.updated}:${settings.correction}`;
+  let c = plans.get(id);
+  if (!c || c.at !== at) {
+    try { c = { at, plan: planOf(rec) }; } catch { return null; }
+    plans.set(id, c);
+  }
+  return { rec, plan: c.plan };
+}
 function sheetRooms() {
   const out = [];
   for (const row of listRooms()) {
     if (state.sheetOff?.has(row.id)) continue;
-    const rec = loadRoom(row.id);
-    if (!rec) continue;
-    const at = `${rec.updated}:${settings.correction}`;
-    let c = plans.get(row.id);
-    if (!c || c.at !== at) {
-      try { c = { at, plan: planOf(rec) }; } catch { continue; }
-      plans.set(row.id, c);
-    }
-    out.push({ name: rec.name, plan: c.plan, ceiling: rec.ceiling || settings.ceiling || CEILING[units()] });
+    const got = planFor(row.id);
+    if (got) out.push({ name: got.rec.name, plan: got.plan, ceiling: got.rec.ceiling || settings.ceiling || CEILING[units()] });
   }
   return out;
 }
+// The floor the sheet is of, if it's of one.
+const sheetFloorRec = () => (state.sheetFloor ? listFloors().find(f => f.id === state.sheetFloor) || null : null);
+const sheetTitle = () => sheetFloorRec()?.name || settings.sheetTitle || 'Floor plan';
 const paper = () => settings.paper || (units() === 'm' ? 'a4' : 'letter');
 
 let sheetLayout = null;
 function renderSheet() {
-  const rows = listRooms();
+  const fl = sheetFloorRec();
+  if (!fl) state.sheetFloor = null;
+  $('sheet-back').textContent = fl ? 'Floor' : 'Rooms';
+  $('sheet-rooms-f').hidden = !!fl;
+  const rows = fl ? [] : listRooms();
   const pick = $('sheet-rooms');
   pick.innerHTML = '';
   for (const row of rows) {
@@ -1156,15 +1506,21 @@ function renderSheet() {
     pick.append(label);
   }
   for (const r of document.querySelectorAll('input[name="paper"]')) r.checked = r.value === paper();
-  if (document.activeElement !== $('sheet-title')) $('sheet-title').value = settings.sheetTitle || 'Floor plan';
+  if (document.activeElement !== $('sheet-title')) $('sheet-title').value = sheetTitle();
   $('sheet-materials').checked = !!settings.sheetMaterials;
-  const rooms = sheetRooms();
+  let rooms, floor = null;
+  if (fl) {
+    // a whole floor: its rooms in place, as one drawing, captures of one room joined
+    const m = floorModel(fl, planFor);
+    rooms = m.merged.map(g => ({ name: g.name, plan: g.plan, ceiling: planFor(m.placed[g.parts[0]].id)?.rec.ceiling || settings.ceiling || CEILING[units()] }));
+    floor = { name: fl.name, box: m.figures.box, outside: m.figures.outside, inner: fl.inner ?? WALLS.inner, outer: fl.outer ?? WALLS.outer };
+  } else rooms = sheetRooms();
   const page = $('sheet-page');
-  if (!rooms.length) { sheetLayout = null; page.innerHTML = '<p class="empty">Pick at least one room.</p>'; }
+  if (!rooms.length) { sheetLayout = null; page.innerHTML = `<p class="empty">${fl ? 'Put a room on the floor first.' : 'Pick at least one room.'}</p>`; }
   else {
     sheetLayout = layoutSheet(rooms, {
-      paper: paper(), units: units(), title: settings.sheetTitle || 'Floor plan', date: `Made with Sweep, ${stamp(Date.now())}`,
-      withMaterials: !!settings.sheetMaterials, waste: settings.waste,
+      paper: paper(), units: units(), title: sheetTitle(), date: `Made with Sweep, ${stamp(Date.now())}`,
+      withMaterials: !!settings.sheetMaterials, waste: settings.waste, floor,
     });
     page.innerHTML = sheetSvg(sheetLayout);
     page.style.aspectRatio = `${sheetLayout.width} / ${sheetLayout.height}`;
@@ -1180,19 +1536,26 @@ function renderSheet() {
   if (style) style.textContent = `@page { size: ${PAPER[paper()].css}; margin: 0; } @media print { #sheet-page svg { width: ${PAPER[paper()].css.split(' ')[0]}; height: ${PAPER[paper()].css.split(' ')[1]}; } }`;
 }
 
-const sheetName = () => fileName({ name: settings.sheetTitle || 'Floor plan' }, 'pdf');
-const sheetFile = () => new File([sheetPdf(sheetLayout, settings.sheetTitle || 'Floor plan')], sheetName(), { type: 'application/pdf' });
+const sheetName = () => fileName({ name: sheetTitle() }, 'pdf');
+const sheetFile = () => new File([sheetPdf(sheetLayout, sheetTitle())], sheetName(), { type: 'application/pdf' });
 
-$('open-sheet').addEventListener('click', () => show('sheet'));
+$('open-sheet').addEventListener('click', () => { state.sheetFloor = null; show('sheet'); });
 for (const r of document.querySelectorAll('input[name="paper"]')) r.addEventListener('change', () => { settings.paper = r.value; store(); renderSheet(); });
-$('sheet-title').addEventListener('change', () => { settings.sheetTitle = $('sheet-title').value.trim().slice(0, 60) || 'Floor plan'; store(); renderSheet(); });
+$('sheet-title').addEventListener('change', () => {
+  const v = $('sheet-title').value.replace(/\s+/g, ' ').trim();
+  const fl = sheetFloorRec();
+  if (fl) { // a floor's sheet is titled with the floor's name: changing one changes the other
+    if (v) { fl.name = v.slice(0, 40); fl.updated = Date.now(); try { saveFloors([fl, ...listFloors().filter(f => f.id !== fl.id)]); } catch { /* full */ } }
+  } else { settings.sheetTitle = v.slice(0, 60) || 'Floor plan'; store(); }
+  renderSheet();
+});
 $('sheet-materials').addEventListener('change', e => { settings.sheetMaterials = e.target.checked; store(); renderSheet(); });
 $('sheet-print').addEventListener('click', () => { if (sheetLayout) window.print(); });
 $('sheet-pdf').addEventListener('click', () => { if (sheetLayout) download(sheetFile(), sheetName()); });
 $('sheet-share').addEventListener('click', async () => {
   if (!sheetLayout) return;
   const file = sheetFile();
-  try { await navigator.share({ files: [file], title: settings.sheetTitle || 'Floor plan' }); } catch (err) { if (err?.name !== 'AbortError') download(file, file.name); }
+  try { await navigator.share({ files: [file], title: sheetTitle() }); } catch (err) { if (err?.name !== 'AbortError') download(file, file.name); }
 });
 
 // settings
@@ -1220,7 +1583,7 @@ $('reset-correction').addEventListener('click', () => {
   fillSettings();
   refresh();
 });
-const backupJson = rooms => download(new Blob([backup(rooms)], { type: 'application/json' }), `sweep-backup-${new Date().toISOString().slice(0, 10)}.json`);
+const backupJson = rooms => download(new Blob([backup(rooms, listFloors())], { type: 'application/json' }), `sweep-backup-${new Date().toISOString().slice(0, 10)}.json`);
 $('backup').addEventListener('click', () => {
   const rooms = listRooms().map(r => loadRoom(r.id)).filter(Boolean);
   if (!rooms.length) { toast('No saved rooms to back up yet.'); return; }
@@ -1230,7 +1593,7 @@ $('backup').addEventListener('click', () => {
 $('backup-share').addEventListener('click', async () => {
   const rooms = listRooms().map(r => loadRoom(r.id)).filter(Boolean);
   if (!rooms.length) { toast('No saved rooms to back up yet.'); return; }
-  const file = backupFile(rooms);
+  const file = backupFile(rooms, new Date(), listFloors());
   try {
     if (!navigator.canShare?.({ files: [file] })) throw new Error('no share');
     await navigator.share({ files: [file], title: 'Sweep backup' });
@@ -1264,8 +1627,9 @@ $('restore').addEventListener('change', async e => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  let rooms;
-  try { rooms = readBackup(await file.text()); } catch (err) { toast(err.message || 'Couldn’t read that backup.', 6000); return; }
+  let rooms, text;
+  try { text = await file.text(); rooms = readBackup(text); } catch (err) { toast(err.message || 'Couldn’t read that backup.', 6000); return; }
+  restoreFloors(readBackupFloors(text));
   // Each room on its own: a damaged one is left out, and a full browser stops the restore where it is.
   let n = 0, bad = 0, full = false;
   for (const rec of rooms) {
@@ -1280,12 +1644,23 @@ $('restore').addEventListener('change', async e => {
   refresh();
 });
 
+// A backup's floors: each one replaces a floor with the same id, and the rest are kept.
+function restoreFloors(floors) {
+  const num = v => typeof v === 'number' && Number.isFinite(v);
+  const ok = floors.filter(f => f && typeof f.id === 'string' && typeof f.name === 'string' && Array.isArray(f.rooms) &&
+    f.rooms.every(r => r && typeof r.id === 'string' && num(r.x) && num(r.y) && num(r.rot ?? 0)));
+  if (!ok.length) return;
+  const ids = new Set(ok.map(f => f.id));
+  try { saveFloors([...ok, ...listFloors().filter(f => !ids.has(f.id))]); } catch { /* storage full: the rooms come first */ }
+}
+
 function refresh() {
   const s = document.body.dataset.screen;
   if (s === 'home') { renderHome(); renderHero(); }
   if (s === 'plan') renderPlan();
   if (s === 'sheet') renderSheet();
   if (s === 'shared') renderShared();
+  if (s === 'floor') floorUI.render();
 }
 
 let resizeTimer;
@@ -1314,6 +1689,24 @@ document.addEventListener('visibilitychange', async () => {
   if (was && state.lidar === was && !was.motorOn) { try { await setMotor(true); } catch { /* gone */ } }
 });
 
+// The floor screen (js/floor-ui.js), with what it needs from here.
+const floorUI = setupFloor({
+  $, toast, units, plural, single, newId, listRooms, listFloors, saveFloors, planFor,
+  show,
+  openSheet(id) { state.sheetFloor = id; show('sheet'); },
+  // furniture moved on a floor stays with the room it stands in
+  saveFurniture(id, list) {
+    const rec = loadRoom(id);
+    if (!rec) return;
+    rec.furniture = list.map(clean);
+    rec.updated = Date.now();
+    try { putRoom(rec); } catch (err) { toast(err.message === 'full' ? 'This browser’s storage is full. Back up your rooms in Settings, then delete some.' : 'Couldn’t save the room.', 7000); }
+    if (state.room?.id === id) state.room.furniture = rec.furniture;
+  },
+});
+// a finger dragging near the side of a phone's screen shouldn't become Android's Back
+guardEdges({ surfaces: [$('plan-svg'), $('floor-svg')] });
+
 $('backup-field').hidden = single;
 show('home');
 setTimeout(renderHero, 30);
@@ -1322,4 +1715,4 @@ watchPlugs();
 if (!single && 'serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 // for the tests and screenshots
-window.sweep = { state, settings, startDemo, makePlan, capture, renderPlan, planOf, openLinkFromHash, linkFor, askPreview, renderAcross, cues };
+window.sweep = { state, settings, startDemo, makePlan, capture, renderPlan, planOf, openLinkFromHash, linkFor, askPreview, renderAcross, cues, floorUI, planPanel, openFix, openFloor, planFor };

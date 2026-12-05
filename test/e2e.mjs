@@ -486,6 +486,239 @@ for (const method of ['usb', 'serial']) {
   await c.close();
 }
 
+// ---------- batch C: fixing a plan by hand, furniture, the whole floor ----------
+// Its own page at phone size with touch, with saved rooms put straight into storage: the two captures of an L-shaped
+// bedroom (one from a spot in each leg, test/unit/helpers.mjs), the sample living room and kitchen.
+{
+  const c = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, serviceWorkers: 'block' });
+  await c.addInitScript(() => { if (!localStorage.getItem('sweep.v1.settings')) localStorage.setItem('sweep.v1.settings', JSON.stringify({ units: 'ft', countdown: 0, seconds: 2 })); });
+  const p = await c.newPage();
+  const probs = [];
+  watch(p, probs);
+  const cdp = await c.newCDPSession(p);
+  await p.goto(base);
+  await p.evaluate(async () => {
+    const { simulateLooks, SAMPLE_ROOMS } = await import('./js/sim.js');
+    const { makePlan } = await import('./js/plan.js');
+    const { encodeLook } = await import('./js/capture.js');
+    const { L_ROOM, from } = await import('./test/unit/helpers.mjs');
+    const index = [];
+    const add = (id, name, spec, seed) => {
+      const looks = simulateLooks(spec, { seconds: 2.5, seed });
+      const plan = makePlan(looks);
+      localStorage.setItem(`sweep.v1.room.${id}`, JSON.stringify({ id, name, created: Date.now(), updated: Date.now(), straighten: true, looks: looks.map(encodeLook) }));
+      index.push({ id, name, updated: Date.now(), w: plan.box.w, h: plan.box.h, area: plan.area, outline: plan.outline });
+    };
+    add('legA', 'Bedroom', from(L_ROOM, L_ROOM.spots[0]), 9);
+    add('legB', 'Bedroom, far end', from(L_ROOM, L_ROOM.spots[1]), 9);
+    add('liv', 'Living room', { ...SAMPLE_ROOMS[0], person: [] }, 4);
+    add('kit', 'Kitchen', { ...SAMPLE_ROOMS[1], person: [] }, 4);
+    localStorage.setItem('sweep.v1.rooms', JSON.stringify(index));
+  });
+  await p.reload();
+  const scr = () => p.evaluate(() => document.body.dataset.screen);
+  const txt = sel => p.locator(sel).innerText();
+  // a point in a drawing's metres, on the screen (the drawing scrolled into view first)
+  const at = async (sel, q) => {
+    await p.locator(sel).scrollIntoViewIfNeeded();
+    return p.evaluate(([sel, q]) => {
+      const svg = document.querySelector(`${sel} svg`);
+      const [ox, oy, s] = svg.getAttribute('data-frame').split(',').map(Number);
+      const r = svg.getBoundingClientRect(), k = r.width / svg.viewBox.baseVal.width;
+      return [r.left + (ox + q[0] * s) * k, r.top + (oy - q[1] * s) * k];
+    }, [sel, q]);
+  };
+  const touchDrag = async (a, b, steps = 10) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: a[0], y: a[1] }] });
+    for (let i = 1; i <= steps; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: a[0] + ((b[0] - a[0]) * i) / steps, y: a[1] + ((b[1] - a[1]) * i) / steps }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  const mouseDrag = async (a, b) => { await p.mouse.move(a[0], a[1]); await p.mouse.down(); for (let i = 1; i <= 10; i++) await p.mouse.move(a[0] + ((b[0] - a[0]) * i) / 10, a[1] + ((b[1] - a[1]) * i) / 10); await p.mouse.up(); };
+  const plan = () => p.evaluate(() => { const pl = window.sweep.state.plan; return { edges: pl.edges.map(e => ({ a: e.a, b: e.b, kind: e.kind, len: e.len })), runs: pl.runs.map(r => ({ len: r.len, locked: r.locked || 0, a: r.a, b: r.b })), openings: pl.openings.map(o => ({ kind: o.kind, width: o.width, a: o.a, b: o.b })) }; });
+
+  // ----- fixing the plan by hand -----
+  await p.locator('#room-list a', { hasText: 'Living room' }).click();
+  check(await scr() === 'plan', 'C: the living room’s plan');
+  let pl = await plan();
+  const doorK = pl.edges.reduce((best, e, k) => (e.kind === 'opening' && (best < 0 || e.len < pl.edges[best].len) ? k : best), -1);
+  const de = pl.edges[doorK];
+  const tapAt = await at('#plan-svg', [(de.a[0] + de.b[0]) / 2, (de.a[1] + de.b[1]) / 2]);
+  await p.touchscreen.tap(tapAt[0], tapAt[1]);
+  check(await p.locator('#fix-dlg').evaluate(d => d.open) && await p.inputValue('#fix-edge') === String(doorK), 'C: tapping a doorway on the drawing opens Fix the plan on that edge');
+  check(await p.locator('#fix-mirror').isVisible() && !(await p.locator('#fix-width-f').isVisible()), 'C: an opening can be set as a door, window, wall, mirror or opening');
+  await p.click('#fix-door');
+  pl = await plan();
+  check(pl.openings.filter(o => o.kind === 'door').length === 1 && await p.locator('#fixes li').count() === 1, 'C: the doorway is a door now, listed under Fixes');
+  check((await p.locator('#plan-svg text').allTextContents()).some(t => / door$/.test(t)) && await p.locator('#plan-svg path[d*="A"]').count() >= 1, 'C: drawn as a door, with its swing');
+  // a window put into a wall where it was tapped
+  const wallK = pl.edges.reduce((best, e, k) => (e.kind === 'wall' && (best < 0 || e.len > pl.edges[best].len) ? k : best), -1);
+  const we = pl.edges[wallK];
+  const spot = [we.a[0] + (we.b[0] - we.a[0]) * 0.4, we.a[1] + (we.b[1] - we.a[1]) * 0.4];
+  const wAt = await at('#plan-svg', spot);
+  await p.touchscreen.tap(wAt[0], wAt[1]);
+  check(await p.locator('#fix-width-f').isVisible() && !(await p.locator('#fix-mirror').isVisible()), 'C: on a wall, a door, window or opening goes in where it was tapped');
+  await p.fill('#fix-width', "3'");
+  await p.click('#fix-window');
+  pl = await plan();
+  const win = pl.openings.find(o => o.kind === 'window');
+  check(win && Math.abs(win.width - 0.9144) < 0.002 && Math.hypot((win.a[0] + win.b[0]) / 2 - spot[0], (win.a[1] + win.b[1]) / 2 - spot[1]) < 0.06, `C: a 3′ window where it was tapped: ${JSON.stringify(win)}`);
+  check(/Windows keep the baseboard under them/.test(await txt('#mat-note')), 'C: the materials say how windows count');
+  // wall 1 locked to the tape: the plan stretches round it
+  const sizeBefore = inches(await txt('#size'));
+  await p.locator('#fix-open').click();
+  const w1 = await p.evaluate(() => { const pl = window.sweep.state.plan; return pl.edges.indexOf(pl.runs[0].edges[0]); });
+  await p.selectOption('#fix-edge', String(w1));
+  check((await txt('#fix-lock-h')) === 'Lock wall 1 to the tape', 'C: Lock wall 1 to the tape');
+  await p.fill('#fix-len', `${sizeBefore[0] + 3}"`);
+  await p.click('#fix-lock');
+  const sizeAfter = inches(await txt('#size'));
+  check(sizeAfter[0] === sizeBefore[0] + 3 && sizeAfter[1] === sizeBefore[1], `C: wall 1 locked 3″ longer, the room with it: ${sizeBefore} to ${sizeAfter}`);
+  check((await txt('#walls li:first-child')).includes('locked to your tape'), 'C: the walls list says it’s locked');
+  await p.click('#walls li:first-child button');
+  check(/locked to your tape/.test(await txt('#cal-result')) && await p.isDisabled('#cal-apply'), 'C: a locked wall can’t check the lidar');
+  await p.click('#calibrate button[value="cancel"]');
+  await p.click('#fix-undo');
+  check(inches(await txt('#size'))[0] === sizeBefore[0] && await p.locator('#fixes li').count() === 2, 'C: Undo takes the lock off');
+  await p.reload();
+  await p.locator('#room-list a', { hasText: 'Living room' }).click();
+  check(await p.locator('#fixes li').count() === 2 && (await plan()).openings.some(o => o.kind === 'window'), 'C: the fixes are kept with the room');
+
+  // ----- furniture on the plan -----
+  check(await p.evaluate(() => getComputedStyle(document.getElementById('plan-svg')).touchAction) === 'pan-y pinch-zoom', 'C: a finger on the drawing still scrolls the page');
+  await p.click('#plan-piece-add');
+  await p.locator('#piece-presets button', { hasText: 'Queen bed' }).click();
+  check(await p.locator('#plan-pieces li').count() === 1 && await p.locator('#plan-piece-clear dt').count() === 4, 'C: a queen bed, with the space on its four sides');
+  check(await p.evaluate(() => getComputedStyle(document.getElementById('plan-svg')).touchAction) === 'none', 'C: picked up, a finger drags it');
+  const piece = () => p.evaluate(() => ({ ...window.sweep.state.room.furniture[0] }));
+  const bed0 = await piece();
+  // dragged by touch toward the top wall: it settles against it
+  const top = await p.evaluate(() => Math.max(...window.sweep.state.plan.outline.map(q => q[1])));
+  const from = await at('#plan-svg', [bed0.x, bed0.y]);
+  const to = await at('#plan-svg', [bed0.x + 0.3, top - bed0.d / 2 - 0.02]);
+  await touchDrag(from, to);
+  const bed1 = await piece();
+  check(Math.abs(bed1.y + bed1.d / 2 - top) < 0.01 && Math.abs(bed1.x - bed0.x - 0.3) < 0.08, `C: dragged by touch and settled against the top wall: ${JSON.stringify(bed1)}`);
+  check(/^against the wall$/.test(await p.locator('#plan-piece-clear dd').nth(2).innerText()), 'C: its back is against the wall');
+  check((await p.locator('#plan-svg text').allTextContents()).filter(t => /^\d+′ \d+″$/.test(t)).length >= 6, 'C: the clear space drawn as figures');
+  // keys: an inch left, then a quarter turn
+  await p.focus('#plan-svg');
+  await p.keyboard.press('ArrowLeft');
+  await p.keyboard.press('r');
+  const bed2 = await piece();
+  check(Math.abs(bed2.x - (bed1.x - 0.0254)) < 0.001 && bed2.rot === 90, 'C: arrow keys move it, R turns it');
+  // let go, then a mouse drags it straight away
+  await p.keyboard.press('Escape');
+  check(await p.evaluate(() => getComputedStyle(document.getElementById('plan-svg')).touchAction) === 'pan-y pinch-zoom', 'C: put down, the page scrolls again');
+  const m0 = await at('#plan-svg', [bed2.x, bed2.y]);
+  await mouseDrag(m0, [m0[0] - 20, m0[1] + 30]);
+  const bed3 = await piece();
+  check(Math.abs(bed3.x - bed2.x) > 0.1 && Math.abs(bed3.y - bed2.y) > 0.1, 'C: a mouse drags a piece without picking it up first');
+  check(await p.evaluate(() => JSON.parse(localStorage.getItem('sweep.v1.room.liv')).furniture[0].name) === 'Queen bed', 'C: furniture saved with the room');
+  // the side of the screen: clear of Android's back gesture, and a Back mid-drag is a slip
+  const box = await p.locator('#plan-svg').boundingBox();
+  check(box.x >= 24 && box.x + box.width <= 390 - 24, `C: the drawing stands 24 px clear of the screen’s sides: ${box.x.toFixed(1)}`);
+  check(await p.evaluate(() => getComputedStyle(document.documentElement).overscrollBehaviorX) === 'none', 'C: no sideways overscroll');
+  await p.evaluate(() => { const el = document.getElementById('plan-svg'); el.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 9, bubbles: true })); el.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 9, bubbles: true })); });
+  await p.goBack().catch(() => {});
+  check(await scr() === 'plan', 'C: a Back just after a touch was taken away keeps the plan');
+  await p.waitForTimeout(1300);
+  check(await p.evaluate(() => !history.state?.__edgeGuard), 'C: and afterwards no extra history entry is left');
+  check(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'C: the plan with fixes and furniture fits a phone');
+  await p.click('#plan-back');
+
+  // ----- the whole floor -----
+  check(await p.locator('#floors-sec').isVisible(), 'C: Floor plans on Rooms');
+  await p.click('#floor-new');
+  check(await scr() === 'floor' && await p.inputValue('#floor-name') === 'Floor plan', 'C: a new floor plan');
+  await p.locator('#floor-add button', { hasText: 'Bedroom, far end' }).click();
+  await p.locator('#floor-add button', { hasText: /^\+ Bedroom$/ }).click();
+  check(await p.locator('#floor-rooms li').count() === 2, 'C: two rooms on it');
+  // the far end, where the L says it goes, is off to the left of where it was put: drag it there
+  const want = await p.evaluate(async () => {
+    const { truePlacement, L_ROOM } = await import('./test/unit/helpers.mjs');
+    const f = JSON.parse(localStorage.getItem('sweep.v1.floors'))[0];
+    const a = f.rooms.find(r => r.id === 'legA'), b = f.rooms.find(r => r.id === 'legB');
+    const pa = window.sweep.planFor('legA').plan, pb = window.sweep.planFor('legB').plan;
+    const ta = truePlacement(pa, L_ROOM.spots[0]), tb = truePlacement(pb, L_ROOM.spots[1]);
+    // where B belongs, given where A is: the same offset as in the room's frame
+    return { a, b, target: { x: a.x + tb.x - ta.x, y: a.y + tb.y - ta.y, rot: tb.rot }, rotOk: a.rot === ta.rot && b.rot === tb.rot };
+  });
+  check(want.rotOk, 'C: both captures were added the way they face');
+  const bMid = await p.evaluate(() => { const { plan } = window.sweep.planFor('legB'); return [(plan.box.minx + plan.box.maxx) / 2, (plan.box.miny + plan.box.maxy) / 2]; });
+  const fromB = await at('#floor-svg', [bMid[0] + want.b.x, bMid[1] + want.b.y]);
+  const toB = await at('#floor-svg', [bMid[0] + want.target.x + 0.12, bMid[1] + want.target.y - 0.09]); // a little off: the snap finishes it
+  await p.touchscreen.tap(fromB[0], fromB[1]); // pick it up
+  check((await txt('#floor-picked')) === 'Bedroom, far end', 'C: tapping a room picks it up');
+  await touchDrag(fromB, toB, 14);
+  await until(async () => /overlap, so they’re drawn as one room/.test(await p.locator('#toast').textContent()), 3000, 'C: the two captures said to be one room');
+  checks++;
+  const floorNow = () => p.evaluate(async () => {
+    const { floorModel } = await import('./js/floor-ui.js');
+    const f = JSON.parse(localStorage.getItem('sweep.v1.floors'))[0];
+    const m = floorModel(f, window.sweep.planFor);
+    return { f, merged: m.merged.map(g => ({ area: g.plan.area, w: g.plan.box.w, h: g.plan.box.h, runs: g.plan.runs.length, parts: g.parts.length })), fig: m.figures };
+  });
+  let fl = await floorNow();
+  const lb = fl.f.rooms.find(r => r.id === 'legB');
+  check(Math.abs(lb.x - want.target.x) < 0.03 && Math.abs(lb.y - want.target.y) < 0.03, `C: snapped into line with the other capture’s walls: ${lb.x.toFixed(3)}, ${lb.y.toFixed(3)} against ${want.target.x.toFixed(3)}, ${want.target.y.toFixed(3)}`);
+  check(fl.merged.length === 1 && fl.merged[0].runs === 6 && Math.abs(fl.merged[0].area - 27.43) < 0.28, `C: one L-shaped room of the true area, 27.43 m²: ${JSON.stringify(fl.merged)}`);
+  check(/drawn as one room with Bedroom/.test(await txt('#floor-rooms')), 'C: the list says the two are one room');
+  // the living room, joined at its door to the bedroom's: two doorways of different widths, said so
+  await p.locator('#floor-add button', { hasText: 'Living room' }).click();
+  const narrowest = async sel => {
+    const opts = await p.locator(`${sel} option`).evaluateAll(os => os.map(o => [o.value, o.textContent]));
+    const len = t => { const m = t.match(/(\d+)′ (\d+)″$/); return +m[1] * 12 + +m[2]; };
+    await p.selectOption(sel, opts.reduce((a, b) => (len(b[1]) < len(a[1]) ? b : a))[0]);
+  };
+  await narrowest('#join-a');
+  await narrowest('#join-b');
+  await p.click('#join');
+  check(/^Joined at the doorway\. The two doorways differ by \d″: check it’s the same one\.$/.test(await p.locator('#toast').textContent()), `C: joined, and the widths differ: ${await p.locator('#toast').textContent()}`);
+  fl = await floorNow();
+  const lv = fl.f.rooms.find(r => r.id === 'liv');
+  check(lv.rot === 180 && fl.merged.length === 2, `C: turned to face the bedroom’s door: ${lv.rot}`);
+  check(await p.locator('#floor-svg circle').count() >= 4, 'C: the doorways that can be joined, as dots');
+  const dds = await p.locator('#floor-figures dd').allInnerTexts();
+  check(/across the rooms$/.test(dds[0]) && /^\d+ sq ft$/.test(dds[1]) && /^\d+ sq ft$/.test(dds[2]) && parseInt(dds[2]) > parseInt(dds[1]), `C: the floor’s figures: ${dds}`);
+  check(Math.abs(parseInt(dds[1]) - Math.round((fl.merged[0].area + fl.merged[1].area) / 0.09290304)) <= 1, 'C: inside the walls is the rooms’ areas added up');
+  check(/public record/.test(await txt('#floor-estimate')), 'C: the estimate says a listing uses the public record');
+  // keys move the room picked
+  const lx = lv.x;
+  await p.focus('#floor-svg');
+  await p.keyboard.press('ArrowLeft');
+  check(Math.abs((await floorNow()).f.rooms.find(r => r.id === 'liv').x - (lx - 0.0254)) < 0.001, 'C: an arrow key moves the room picked by an inch');
+  await p.keyboard.press('ArrowRight');
+  // furniture on the floor goes with the room it's in
+  await p.locator('#floor-rooms li button', { hasText: /^Bedroom\b/ }).first().click();
+  await p.click('#floor-piece-add');
+  await p.locator('#piece-presets button', { hasText: 'Dresser' }).click();
+  check(await p.evaluate(() => (JSON.parse(localStorage.getItem('sweep.v1.room.legA')).furniture || []).concat(JSON.parse(localStorage.getItem('sweep.v1.room.legB')).furniture || []).some(f => f.name === 'Dresser')), 'C: a dresser added on the floor is kept with the bedroom');
+  check(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'C: the floor fits a phone');
+  // exports
+  const dlC = async sel => { const [d] = await Promise.all([p.waitForEvent('download'), p.click(sel)]); return { name: d.suggestedFilename(), body: await readFile(await d.path()) }; };
+  const fpng = await dlC('#floor-png');
+  check(fpng.name === 'floor-plan.png' && fpng.body.subarray(1, 4).toString() === 'PNG' && fpng.body.readUInt32BE(16) === 1600, 'C: the floor as an image');
+  const fsvg = (await dlC('#floor-svgx')).body.toString();
+  check(fsvg.includes('Living room') && fsvg.includes('Bedroom') && fsvg.includes('to the outside walls (estimate)') && fsvg.includes('@font-face'), 'C: the floor as a drawing, with the estimate labelled');
+  const fdxf = (await dlC('#floor-dxf')).body.toString();
+  check((fdxf.match(/\r\nOUTLINE\r\n66\r\n/g) || []).length === 2 && fdxf.includes('DOORS') && fdxf.includes('FURNITURE'), 'C: the floor as a DXF, one outline a room');
+  await p.click('#floor-sheet');
+  check(await scr() === 'sheet' && (await txt('#sheet-back')) === 'Floor' && /^2 rooms at /.test(await txt('#sheet-scale')), 'C: the floor on the sheet');
+  const st = await p.locator('#sheet-page svg text').allTextContents();
+  check(st.includes('Living room') && st.includes('Bedroom') && st.some(t => /public record/.test(t)), 'C: the sheet names the rooms and labels the estimate');
+  const spdf = (await dlC('#sheet-pdf')).body.toString('latin1');
+  check(spdf.startsWith('%PDF-1.4') && /\/Count 1 /.test(spdf) && spdf.includes('(Living room) Tj'), 'C: the floor’s sheet as a one-page PDF');
+  await p.click('#sheet-back');
+  check(await scr() === 'floor', 'C: back from the sheet to the floor');
+  // kept: on Rooms after a reload, with its drawing
+  await p.reload();
+  check(await p.locator('#floor-list li').count() === 1 && await p.locator('#floor-list svg polygon').count() === 3, 'C: the floor is kept, listed with a drawing of its rooms');
+  await p.locator('#floor-list a').click();
+  check(await scr() === 'floor' && await p.locator('#floor-rooms li').count() === 3, 'C: and opens again');
+  check(probs.length === 0, `C: problems ${probs}`);
+  await c.close();
+}
+
 // ---------- the house kit's checks ----------
 // Fits a phone: nothing scrolls sideways.
 assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page scrolls sideways on a phone');
