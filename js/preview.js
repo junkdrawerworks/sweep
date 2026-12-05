@@ -9,7 +9,7 @@ import { makeLook } from './capture.js';
 // What the worker is sent: the last few turns as one look (plain arrays and typed arrays, which copy cheaply).
 export function previewLook(revs) {
   const look = makeLook(revs);
-  return { revs: look.revs, q6: look.q6, q2: look.q2, starts: look.starts };
+  return { revs: look.revs, q6: look.q6, q2: look.q2, starts: look.starts, ...(look.passes ? { passes: look.passes } : {}) };
 }
 
 // A small plan, as much as the live view and Across need: walls in the plan's squared-up frame, its turn from the

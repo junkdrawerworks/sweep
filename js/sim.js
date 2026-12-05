@@ -6,6 +6,7 @@
 // beam through; surfaces seen nearly edge-on often return nothing, as on the real thing.
 
 import { CMD, TYPE, LENGTH, SYNC1, descriptor, encodeNode, Parser, command } from './protocol.js';
+import { CONF, perCapsule, encodeCapsule } from './express.js';
 import { Revolutions, makeLook } from './capture.js';
 import { DEG, sub, add, mul, dot, cross, len, norm, dist, rng } from './geom.js';
 
@@ -165,7 +166,25 @@ export function cast(room, o, u, skip = null) {
   return best;
 }
 
+// The scan modes the simulated lidar lists from firmware 1.24 on (GET_LIDAR_CONF), with the answer type each one
+// streams and its sample time. What a real A1M8 lists is known only once one answers; Slamtec's datasheet gives the
+// A1M8 8,000 samples a second, which at 115200 baud only the ultra capsule (0x84) can carry, so that's the typical mode
+// here, and Sweep, which doesn't read ultra capsules, has to pick Express.
+export function simModes(express = 'legacy') {
+  const modes = [{ name: 'Standard', type: TYPE.SCAN, us: 500 }];
+  if (express === 'legacy') modes.push({ name: 'Express', type: TYPE.CAPSULE, us: 250 });
+  if (express === 'dense') modes.push({ name: 'Express', type: TYPE.DENSE, us: 250 });
+  modes.push({ name: 'Boost', type: TYPE.ULTRA, us: 125 });
+  return modes;
+}
+
+const le = (v, n) => Array.from({ length: n }, (_, k) => (v >>> (8 * k)) & 0xff);
+
 // The simulated lidar: commands in, answers and a measurement stream out.
+// Express scan options: firmware ([major, minor], 1.29 by default: express from 1.17, the mode list from 1.24),
+// express ('legacy' capsules, 'dense' ones, 'none' for no express mode in the list, or 'standard' for a lidar that
+// answers EXPRESS_SCAN with a standard scan), and offset (metres: how far off the turret's axis the A1 sees, which
+// sets the angle correction dθ each legacy sample carries).
 export class SimLidar {
   constructor(spec, opts = {}) {
     this.spec = spec;
@@ -187,7 +206,15 @@ export class SimLidar {
     this.personIndex = 0;
     this.chunk = opts.chunk ?? 0; // >0: split output into random chunks up to this size, as USB does
     this.rx = [];
+    this.firmware = opts.firmware ?? [1, 29];
+    this.expressKind = opts.express ?? 'legacy';
+    this.modes = simModes(this.expressKind);
+    this.typical = this.modes.length - 1;
+    this.offset = opts.offset ?? 0.015;
+    this.xs = null; // while it streams capsules: { type, n, sps, first, w, samples }
   }
+
+  get fw() { return (this.firmware[0] << 8) | this.firmware[1]; }
 
   connect(emit) { this.emit = emit; }
   disconnect() { this.emit = null; this.scanning = false; }
@@ -209,7 +236,9 @@ export class SimLidar {
       const cmd = this.rx[1];
       if (cmd >= 0x80) { // commands with a payload: size byte, payload, checksum
         if (this.rx.length < 3 || this.rx.length < 4 + this.rx[2]) break;
-        this.rx.splice(0, 4 + this.rx[2]);
+        const pkt = this.rx.splice(0, 4 + this.rx[2]);
+        // the checksum is the XOR of every byte before it, so the whole packet XORs to 0
+        if (pkt.reduce((x, b) => x ^ b, 0) === 0) this.payloadCommand(cmd, pkt.slice(3, -1));
         continue;
       }
       this.rx.splice(0, 2);
@@ -218,6 +247,7 @@ export class SimLidar {
   }
 
   command(cmd) {
+    if (cmd === CMD.STOP || cmd === CMD.RESET || cmd === CMD.SCAN || cmd === CMD.FORCE_SCAN) this.xs = null; // ends an express scan
     if (cmd === CMD.STOP) { this.scanning = false; return; }
     if (cmd === CMD.RESET) {
       this.scanning = false;
@@ -227,15 +257,43 @@ export class SimLidar {
     if (cmd === CMD.GET_INFO) {
       const serial = [];
       for (let i = 0; i < 16; i++) serial.push(Math.floor(this.rand() * 256));
-      this.send([...descriptor(TYPE.INFO, LENGTH.INFO), 0x18, 29, 1, 7, ...serial]);
+      this.send([...descriptor(TYPE.INFO, LENGTH.INFO), 0x18, this.firmware[1], this.firmware[0], 7, ...serial]);
       return;
     }
     if (cmd === CMD.GET_HEALTH) { this.send([...descriptor(TYPE.HEALTH, LENGTH.HEALTH), 0, 0, 0]); return; }
-    if (cmd === CMD.GET_SAMPLERATE) { this.send([...descriptor(TYPE.SAMPLERATE, LENGTH.SAMPLERATE), 0xf4, 0x01, 0xfa, 0x00]); return; }
+    if (cmd === CMD.GET_SAMPLERATE) { if (this.fw >= 0x111) this.send([...descriptor(TYPE.SAMPLERATE, LENGTH.SAMPLERATE), 0xf4, 0x01, 0xfa, 0x00]); return; }
     if (cmd === CMD.SCAN || cmd === CMD.FORCE_SCAN) {
       this.send(descriptor(TYPE.SCAN, LENGTH.SCAN, true));
       this.scanning = true;
       this.scanFrom = this.now + 3;
+    }
+  }
+
+  // EXPRESS_SCAN (firmware 1.17 on) and GET_LIDAR_CONF (1.24 on). Before 1.24, working mode 0 is the legacy express
+  // scan; from 1.24 the working mode is a scan mode's id.
+  payloadCommand(cmd, p) {
+    if (cmd === CMD.EXPRESS_SCAN && this.fw >= 0x111 && p.length === 5) {
+      const mode = this.fw >= 0x118 ? this.modes[p[0]] : p[0] === 0 && this.expressKind !== 'none' ? this.modes[1] : null;
+      if (!mode) return;
+      if (mode.type === TYPE.SCAN || this.expressKind === 'standard') { this.command(CMD.SCAN); return; }
+      if (mode.type !== TYPE.CAPSULE && mode.type !== TYPE.DENSE) return; // ultra capsules aren't simulated
+      this.send(descriptor(mode.type, LENGTH.CAPSULE, true));
+      this.scanning = true;
+      this.scanFrom = this.now + 3;
+      this.xs = { type: mode.type, n: perCapsule(mode.type), sps: 1e6 / mode.us, first: true, w: 0, samples: [] };
+      return;
+    }
+    if (cmd === CMD.GET_LIDAR_CONF && this.fw >= 0x118 && p.length >= 4) {
+      const key = (p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)) >>> 0;
+      const m = this.modes[p.length >= 6 ? p[4] | (p[5] << 8) : 0];
+      let v = [];
+      if (key === CONF.MODE_COUNT) v = le(this.modes.length, 2);
+      else if (key === CONF.TYPICAL) v = le(this.typical, 2);
+      else if (m && key === CONF.US_PER_SAMPLE) v = le(m.us * 256, 4);
+      else if (m && key === CONF.MAX_DISTANCE) v = le(12 * 256, 4);
+      else if (m && key === CONF.ANS_TYPE) v = [m.type];
+      else if (m && key === CONF.NAME) v = [...new TextEncoder().encode(m.name), 0];
+      this.send([...descriptor(TYPE.CONF, 4 + v.length), ...le(key, 4), ...v]);
     }
   }
 
@@ -283,6 +341,42 @@ export class SimLidar {
     return hit;
   }
 
+  // Express scan: the same head turning through the same room, sampled twice as often and sent in capsules. Each
+  // capsule's start angle is where the encoder is at its first sample. The A1 sees by triangulation, and in express mode
+  // leaves the last step of working out a sample's bearing to the host: each legacy sample carries dθ, how far its
+  // true bearing lies behind the encoder's angle, in 1/8 degree. Here the turret looks past an offset of 15 mm, so dθ
+  // is largest close up (6 degrees at 15 cm, 0.2 at 4 m), and the beam is cast at that true bearing.
+  tickExpress(end, out) {
+    if (!(this.scanning && this.motor && end > this.spunUpAt && end > this.scanFrom)) return;
+    const x = this.xs;
+    const dtSec = (end - Math.max(this.now, this.spunUpAt, this.scanFrom)) / 1000;
+    this.carry += x.sps * dtSec;
+    const rate = this.rate * (1 + 0.01 * this.rand.normal());
+    const step = (360 * rate) / x.sps;
+    while (this.carry >= 1) {
+      this.carry -= 1;
+      if (!x.samples.length) x.w = Math.round(this.head * 64) % (360 * 64);
+      x.samples.push(this.expressSample(this.head, x.type));
+      this.head = (this.head + step * (1 + 0.02 * this.rand.normal())) % 360;
+      if (x.samples.length === x.n) {
+        for (const b of encodeCapsule(x.type, x.w, x.first, x.samples)) out.push(b);
+        x.first = false;
+        x.samples = [];
+      }
+    }
+  }
+
+  expressSample(e, type) {
+    let dq3 = 0;
+    if (type === TYPE.CAPSULE) {
+      const sc = this.spec.scanner, phi = (sc.heading + e) * DEG;
+      const near = cast(this.room, [sc.x, sc.y], [Math.sin(phi), Math.cos(phi)]).t;
+      if (near < Infinity) dq3 = Math.min(63, Math.round((8 * Math.atan2(this.offset, near)) / DEG));
+    }
+    const [q, r] = this.measure(e - dq3 / 8);
+    return { mm: q ? r * 1000 : 0, dq3 };
+  }
+
   // Run the clock forward by ms, sending whatever is due.
   tick(ms) {
     const end = this.now + ms;
@@ -291,7 +385,8 @@ export class SimLidar {
       const [, bytes] = this.queue.shift();
       for (const b of bytes) out.push(b);
     }
-    if (this.scanning && this.motor && end > this.spunUpAt && end > this.scanFrom) {
+    if (this.xs) this.tickExpress(end, out);
+    else if (this.scanning && this.motor && end > this.spunUpAt && end > this.scanFrom) {
       const dtSec = (end - Math.max(this.now, this.spunUpAt, this.scanFrom)) / 1000;
       this.carry += this.sps * dtSec;
       const rate = this.rate * (1 + 0.01 * this.rand.normal());

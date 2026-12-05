@@ -21,6 +21,7 @@ export const DEFAULTS = {
   waste: 0.1, // flooring allowance for waste
   ceiling: null, // metres; null for 8 ft or 2.4 m by the units
   paper: null, // the sheet's paper: 'letter' or 'a4'; null for Letter with feet, A4 with metres
+  express: false, // the express scan (js/express.js): about twice the points, not yet tried on a real lidar
 };
 
 function read(key, fallback) {

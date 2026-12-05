@@ -59,7 +59,7 @@ function steadyProfile(look, correction, S) {
   for (const p of lookPoints(look, correction)) {
     if (p.r >= S.minRange && p.r <= S.maxRange) bins[Math.floor(p.a) % 360].push(p);
   }
-  const revs = Math.max(1, look.revs);
+  const revs = Math.max(1, look.revs * (look.passes > 1 ? look.passes : 1)); // passes: an express look (js/express.js)
   const out = [];
   for (const arr of bins) {
     arr.sort((p, q) => p.r - q.r);
@@ -164,7 +164,7 @@ export function selectPoints(looks, correction = 1, S = SETTINGS) {
       bins[Math.floor(a) % 360].push({ a, r: p.r, look: li, rev: p.rev });
     }
   });
-  const revs = looks.map(l => Math.max(1, l.revs));
+  const revs = looks.map(l => Math.max(1, l.revs * (l.passes > 1 ? l.passes : 1)));
   const kept = [];
   const perLook = looks.map(() => new Float32Array(360).fill(NaN)); // farthest steady surface per look
   const chosen = new Float32Array(360).fill(NaN);

@@ -22,6 +22,13 @@
   anywhere.
 - **A look.** The lidar spins about six times a second and measures 2,000 points a second. A look lasts a few seconds,
   15 to 20 turns. During the countdown, get below the beam or out of the room.
+- **Express scan (Settings, off by default, untested on a real lidar).** The A1's express scan sends about 4,000 points
+  a second over the same link, packed 32 to an 84-byte capsule. Sweep checks the firmware first (express scan came in
+  1.17), asks the lidar which scan modes it has where the firmware can say (1.24 on) and picks one whose capsules it
+  reads (legacy, or dense). If there isn't one, if the lidar doesn't start it, or if its capsules keep failing their
+  checks, Sweep goes back to the standard scan and says why; the lidar's details say whether it's in use. Each
+  express turn counts as two passes for the plan, so a surface that only returns now and then (glass) isn't kept
+  any more easily than on the standard scan.
 - **A second look.** Anything close to the lidar, usually you, hides part of the room. Sweep says how many degrees
   were blocked; move to the other side, tap Second look, and it combines the two. If the lidar turned a little in
   between (the stand on its tripod screw, a tug on the cable), Sweep turns the second look back to fit the first; if
@@ -72,6 +79,12 @@ true size; the rest were spots where a corner of the room couldn't be seen at al
 the fridge) or a single look with the person in the way. With the noise at the datasheet's worst, 1% of the distance,
 74 of the 84 were.
 
+With the express scan in the simulator (`node tools/accuracy.mjs --express`), the sample rooms come out within 2 mm
+overall, 1 cm wall by wall and 8 cm on openings, and 73 of the 84 random placements were within 4 cm and 2%. Over
+four sets of placements (336 in all) the express and standard scans got the same share right (302 and 305), so the
+difference at 73 and 77 is the luck of the placements. Walls come out a little closer; openings about the same,
+since the plan works degree by degree whatever the density.
+
 **Nothing has been measured with a real lidar yet.** The first real rooms, checked against a tape, will say how close
 it gets. Settings has the distance correction for that.
 
@@ -90,6 +103,7 @@ npx serve .                   # or any static file server, then open the printed
 npm test                      # unit tests, then uses it in Chromium through the real page (needs Playwright)
 node tools/screenshots.mjs    # redraws docs/*.png and og.png
 node tools/make-icons.mjs     # redraws the PNG icons from icon.svg
+node tools/accuracy.mjs       # the plan against the sample rooms' true sizes; --express for the express scan
 npm install && npm run build # dist/sweep.html: the whole app in one file (it runs the sample rooms)
 ```
 
@@ -100,13 +114,17 @@ To put it online with GitHub Pages: **Settings → Pages → Build and deploymen
 
 - `js/protocol.js`: the RPLIDAR byte protocol: commands, answer descriptors, measurements, and a streaming parser
   that finds its step again when a byte goes missing.
+- `js/express.js`: the express scan: requests with a payload (EXPRESS_SCAN, GET_LIDAR_CONF), the legacy and dense
+  capsules, and placing each capsule's samples between its start angle and the next one's, integer for integer as
+  Slamtec's SDK does.
 - `js/transports.js`: Web Serial, WebUSB (Sweep's own CP2102 driver) and the simulated lidar, all with one shape.
 - `js/lidar.js`: talks to the lidar: device info, health, scanning, the motor (DTR on the A1's adapter stops it, on
   versions of the adapter that let it).
 - `js/capture.js`: measurements into turns of the lidar, turns into looks, looks into storage.
 - `js/plan.js`: looks into a floor plan: steady surfaces, straight lines, walls and corners, openings, furniture.
 - `js/geom.js`: the geometry those use.
-- `js/sim.js`: the simulated lidar and the three sample rooms.
+- `js/sim.js`: the simulated lidar and the three sample rooms. It answers the express scan too, with capsules made
+  from the same room, and can pretend to older firmware.
 - `js/render.js`: the plan as SVG, and the live view on a canvas, with the preview and Across over it.
 - `js/export.js`: the image, drawing, DXF and backups. `js/units.js`: feet and inches or metres. `js/store.js`:
   rooms and settings in localStorage.
@@ -119,7 +137,8 @@ To put it online with GitHub Pages: **Settings → Pages → Build and deploymen
 - `scripts/build.mjs`: bundles everything into one HTML file with esbuild. That copy runs the sample rooms; a framed
   page can't reach USB or start downloads, so it points at the site for those.
 - `hardware/`: the tripod stand for the A1M8 (STLs, and the Python script that makes them).
-- `test/unit/`: the protocol, the CP2102 setup, the plan against the sample rooms' true sizes, units, DXF and
+- `test/unit/`: the protocol, the express scan's capsules (built by hand, with a lost byte, a bad checksum and the
+  turn past 360 degrees) and its fallbacks, the CP2102 setup, the plan against the sample rooms' true sizes, units, DXF and
   storage, and the app itself on a stand-in page (`dom.mjs`) when things go wrong: a lidar in protection stop, a scan
   that stops mid-look, a full browser, the page hidden with the lidar running; the PDF's structure, the sheet's layout,
   plan links (and damaged ones), Across against the sample rooms' true sizes from random spots, the preview, the cues,

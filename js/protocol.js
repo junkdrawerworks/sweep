@@ -3,6 +3,9 @@
 // a 2-bit mode, a type byte), then the data. A scan answers once, then streams 5-byte measurements until STOP.
 // References: Slamtec's RPLIDAR interface protocol and SDK (rplidar_cmd.h), and two drivers tested on the A1
 // (SkoltechRobotics/rplidar for Python, @tsofist/rplidar for Web Serial).
+// The express scan (Settings, off by default) streams 84-byte capsules instead: see js/express.js.
+
+import { CapsuleDecoder, CAPSULE_BYTES } from './express.js';
 
 export const SYNC1 = 0xa5;
 export const SYNC2 = 0x5a;
@@ -15,10 +18,13 @@ export const CMD = {
   GET_INFO: 0x50,
   GET_HEALTH: 0x52,
   GET_SAMPLERATE: 0x59,
+  EXPRESS_SCAN: 0x82, // with a payload (js/express.js)
+  GET_LIDAR_CONF: 0x84, // with a payload, firmware 1.24 on
 };
 
-export const TYPE = { INFO: 0x04, HEALTH: 0x06, SAMPLERATE: 0x15, SCAN: 0x81 };
-export const LENGTH = { INFO: 20, HEALTH: 3, SAMPLERATE: 4, SCAN: 5 };
+export const TYPE = { INFO: 0x04, HEALTH: 0x06, SAMPLERATE: 0x15, SCAN: 0x81, CONF: 0x20, CAPSULE: 0x82, ULTRA: 0x84, DENSE: 0x85 };
+export const LENGTH = { INFO: 20, HEALTH: 3, SAMPLERATE: 4, SCAN: 5, CAPSULE: CAPSULE_BYTES };
+export const ANY = -1; // an answer of any length (GET_LIDAR_CONF)
 
 export const HEALTH = ['Good', 'Warning', 'Error'];
 
@@ -106,6 +112,8 @@ export class Parser {
     this.mode = 'idle';
     this.want = null; // { type, length, resolve, reject }
     this.onNodes = null; // (nodes[]) => void, in scan mode
+    this.onCapsules = null; // (CapsuleDecoder) => void, after each batch in express mode
+    this.cap = null; // the express scan's capsule decoder
     this.dropped = 0; // bytes skipped to get back in step
     this.nodes = 0;
   }
@@ -124,6 +132,22 @@ export class Parser {
     this.len = 0;
     this.mode = 'descriptor';
     return new Promise((resolve, reject) => { this.want = { type, length, resolve, reject }; });
+  }
+
+  // Wait for an express scan to start, streaming capsules of this type (js/express.js) taken usPerSample apart.
+  // Resolves with the answer's type: the capsule type once capsules flow, or TYPE.SCAN if the lidar answered with a
+  // standard scan instead.
+  expectExpress(type, usPerSample = 0) {
+    if (this.want) this.want.reject(new Error('superseded'));
+    this.len = 0;
+    this.mode = 'descriptor';
+    return new Promise((resolve, reject) => { this.want = { express: true, type, usPerSample, resolve, reject }; });
+  }
+
+  accepts(d) {
+    const w = this.want;
+    if (w.express) return d.multiple && ((d.type === w.type && d.length === LENGTH.CAPSULE) || (d.type === TYPE.SCAN && d.length === LENGTH.SCAN));
+    return d.type === w.type && (d.length === w.length || w.length === ANY);
   }
 
   push(bytes) {
@@ -146,14 +170,21 @@ export class Parser {
         while (i + 1 < this.len && !(b[i] === SYNC1 && b[i + 1] === SYNC2)) i++;
         if (i + 7 > this.len) break;
         const d = parseDescriptor(b, i);
-        if (d.type !== this.want.type || d.length !== this.want.length) { i += 2; continue; }
+        if (!this.accepts(d)) { i += 2; continue; }
         i += 7;
-        if (d.multiple) {
+        if (d.multiple && this.want.express) {
+          const want = this.want;
+          this.want = null;
+          if (d.type === TYPE.SCAN) this.mode = 'scan';
+          else { this.mode = 'capsule'; this.cap = new CapsuleDecoder(d.type, want.usPerSample); }
+          want.resolve(d.type);
+        } else if (d.multiple) {
           this.mode = 'scan';
           const want = this.want;
           this.want = null;
           want.resolve(null);
         } else {
+          if (this.want.length === ANY) this.want.length = d.length;
           this.mode = 'data';
         }
       } else if (this.mode === 'data') {
@@ -185,6 +216,17 @@ export class Parser {
           this.nodes += out.length;
           if (this.onNodes) this.onNodes(out);
         }
+        break;
+      } else if (this.mode === 'capsule') {
+        const out = [];
+        const skipped = this.cap.skipped;
+        i = this.cap.scan(b, i, this.len, out);
+        this.dropped += this.cap.skipped - skipped;
+        if (out.length) {
+          this.nodes += out.length;
+          if (this.onNodes) this.onNodes(out);
+        }
+        if (this.onCapsules) this.onCapsules(this.cap);
         break;
       } else {
         i = this.len;

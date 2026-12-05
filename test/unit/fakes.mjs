@@ -5,12 +5,13 @@ import { SimLidar, SAMPLE_ROOMS } from '../../js/sim.js';
 // A Silicon Labs CP2102 as WebUSB shows it: one interface, a bulk endpoint each way, vendor control requests.
 // It records every control request. Bytes only flow while the interface is enabled (IFC_ENABLE 1) at 115200 baud,
 // and DTR (SET_MHS) switches the simulated motor the way the A1's adapter does: DTR on stops it.
+// `sim` passes options to the simulated lidar (firmware, express: see js/sim.js).
 export class FakeCp2102 {
-  constructor(spec = SAMPLE_ROOMS[0], { seed = 3 } = {}) {
+  constructor(spec = SAMPLE_ROOMS[0], { seed = 3, sim = {} } = {}) {
     this.vendorId = 0x10c4;
     this.productId = 0xea60;
     this.productName = 'CP2102 USB to UART Bridge Controller';
-    this.sim = new SimLidar(spec, { seed, chunk: 0 });
+    this.sim = new SimLidar(spec, { seed, chunk: 0, ...sim });
     this.opened = false;
     this.configuration = null;
     this.claimed = null;
