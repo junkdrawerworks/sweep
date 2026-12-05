@@ -55,6 +55,24 @@ function findRun(runs, at, dir) {
   return best;
 }
 
+// Edits as they'd be pinned at another distance correction. A correction scales the whole plan about the lidar (every
+// distance is multiplied by it), so an edit made at correction c sits k = correction / c as far from the lidar now, and
+// a length it measured is k times as long; a tape reading and a typed width don't change. Each edit made on a plan from
+// what the lidar saw carries the correction it was made at (`c`); one without it (or a room from a plan link, whose
+// drawing no correction touches) is left as it is. Without this, a 5% correction moves a wall 4 m from the lidar 20 cm,
+// past REACH, and the fixes on it are left out.
+export function atCorrection(edits, correction) {
+  if (!correction || !Array.isArray(edits)) return edits;
+  return edits.map(ed => {
+    if (!ed || !(ed.c > 0) || Math.abs(ed.c - correction) < 1e-9) return ed;
+    const k = correction / ed.c;
+    const out = { ...ed, at: ed.at.map(v => r3(v * k)), c: correction };
+    if (ed.t === 'kind') out.len = r3(ed.len * k);
+    if (ed.t === 'len') out.was = r3(ed.was * k);
+    return out;
+  });
+}
+
 // New edits, from what was tapped on the plan.
 export const kindEdit = (edge, kind) => ({ t: 'kind', at: mid(edge).map(r3), dir: unit(edge).map(r3), len: r3(edge.len), kind });
 export const addEdit = (edge, at, width, kind) => ({ t: 'add', at: at.map(r3), dir: unit(edge).map(r3), width: r3(width), kind });
@@ -190,5 +208,9 @@ export function checkEdits(list) {
     (e.t === 'kind' && KINDS.includes(e.kind) && pos(e.len)) ||
     (e.t === 'add' && ['door', 'window', 'opening'].includes(e.kind) && pos(e.width)) ||
     (e.t === 'len' && pos(e.len) && pos(e.was))
-  )).slice(0, 200);
+  )).slice(0, 200).map(e => {
+    if (e.c === undefined || (typeof e.c === 'number' && e.c > 0.5 && e.c < 2)) return e;
+    const { c, ...rest } = e; // a correction no tape check could give: as if made with none recorded
+    return rest;
+  });
 }

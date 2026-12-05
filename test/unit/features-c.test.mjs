@@ -126,6 +126,70 @@ test('fixes survive a re-plan, and one that can’t be put back is said plainly'
   } finally { await h.cleanup(); }
 });
 
+// Review: a tape check that sets a 7% correction re-plans every room 7% bigger about its lidar; fixes pinned in metres
+// were left out, and a floor's rooms drifted off the doorways they were joined at.
+test('a 7% distance correction from a tape check: the fixes move with their walls, and a floor scales with its rooms', async () => {
+  const storage = new Storage();
+  storage.setItem('sweep.v1.floors', JSON.stringify([{ id: 'f1', name: 'Ground', c: 1, inner: WALLS.inner, outer: WALLS.outer, rooms: [{ id: 'x', rot: 90, x: 1, y: 2 }], separate: [] }]));
+  const h = await loadApp({ storage, settings: { countdown: 0, seconds: 2, units: 'ft' } });
+  try {
+    await onPlan(h);
+    const app = h.app, p = () => app.state.plan;
+    // a door on the narrowest opening, then save
+    const door = p().edges.reduce((best, e, k) => (e.kind === 'opening' && (best < 0 || e.len < p().edges[best].len) ? k : best), -1);
+    app.openFix(door);
+    await h.$('fix-door').click();
+    // the longest wall locked to its own length plus 2 cm
+    const longest = p().runs.reduce((b, r, i) => (r.len > p().runs[b].len ? i : b), 0);
+    const tape = Math.round((p().runs[longest].len + 0.02) * 1000) / 1000;
+    app.openFix(p().edges.indexOf(p().runs[longest].edges[0]));
+    h.$('fix-len').value = `${tape} m`;
+    await h.$('fix-lock').click();
+    assert.equal(app.state.room.edits.length, 2);
+    assert.ok(app.state.room.edits.every(e => e.c === 1), 'each fix knows the correction it was made at');
+    await h.$('save').click();
+    // a tape check on a wall the lidar saw, 7% longer than Sweep's figure
+    const k = p().runs.findIndex((r, i) => i !== longest && !r.locked && r.seen / r.len > 0.8 && r.len > 2);
+    await h.$('walls').children[k].children[0].emit('click');
+    assert.ok(h.$('calibrate').open, 'the tape check');
+    const seen = parseLength(h.$('cal-measured').textContent, 'ft');
+    h.$('cal-tape').value = `${(seen * 1.07).toFixed(3)} m`;
+    await h.$('cal-tape').emit('input');
+    assert.equal(h.$('cal-apply').disabled, false, h.$('cal-result').textContent);
+    await h.$('calibrate').close('apply');
+    near(app.settings.correction, 1.07, 0.002, 'the correction');
+    assert.deepEqual(app.state.missed, [], 'both fixes found again');
+    assert.equal(p().openings.filter(o => o.kind === 'door').length, 1, 'the door');
+    assert.ok(p().runs.some(r => r.locked && Math.abs(r.len - tape) < 1e-9), 'the lock still holds the tape reading');
+    const kept = JSON.parse(storage.getItem(`sweep.v1.room.${app.state.room.id}`)).edits;
+    assert.ok(kept.every(e => Math.abs(e.c - app.settings.correction) < 1e-9), 'saved at the new correction');
+    // the floor's places scale with the rooms (the room on it isn't saved, so it's left out, but its place is kept)
+    await h.$('plan-back').click();
+    app.openFloor('f1');
+    const f = JSON.parse(storage.getItem('sweep.v1.floors'))[0];
+    near(f.c, app.settings.correction, 1e-9, 'the floor is at the new correction');
+    near(f.rooms[0].x, app.settings.correction, 1e-3, 'x scaled');
+    near(f.rooms[0].y, 2 * app.settings.correction, 1e-3, 'y scaled');
+  } finally { await h.cleanup(); }
+});
+
+// Review: with the browser's storage full, New floor plan said only "That floor plan is missing."
+test('New floor plan with the browser’s storage full says so, and stays on Rooms', async () => {
+  const storage = new Storage();
+  const h = await loadApp({ storage, settings: { countdown: 0, seconds: 2, units: 'ft' } });
+  try {
+    await onPlan(h);
+    await h.$('save').click();
+    await h.$('plan-back').click();
+    await h.$('plan-back').click();
+    const real = storage.setItem.bind(storage);
+    storage.setItem = (k, v) => { if (k === 'sweep.v1.floors') { const e = new Error('quota'); e.name = 'QuotaExceededError'; throw e; } return real(k, v); };
+    await h.$('floor-new').click();
+    assert.equal(h.screen(), 'home');
+    assert.match(h.toast(), /storage is full/);
+  } finally { await h.cleanup(); }
+});
+
 test('furniture on a plan: added from the usual sizes and by typing, moved by keys, turned, saved with the room', async () => {
   const h = await loadApp({ settings: { countdown: 0, seconds: 2, units: 'ft' } });
   try {

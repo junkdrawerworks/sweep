@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { union, intersection, tidy, grow } from '../../js/clip.js';
-import { placedPlan, joinAtDoor, snapToWalls, groupRooms, mergeParts, floorFigures, besideFloor, outward, WALLS, place, unplace } from '../../js/floor.js';
+import { placedPlan, joinAtDoor, snapToWalls, groupRooms, mergeParts, floorFigures, besideFloor, outward, WALLS, place, unplace, floorAt } from '../../js/floor.js';
 import { makePlan } from '../../js/plan.js';
 import { polygonArea, dist } from '../../js/geom.js';
 import { SAMPLE_ROOMS } from '../../js/sim.js';
@@ -146,6 +146,47 @@ test('joined at the doorway they share: the sample kitchen below the living room
   const spot = besideFloor(kp, [L, K]);
   const S = placedPlan(kp, spot);
   assert.ok(S.box.minx > Math.max(L.box.maxx, K.box.maxx) + 0.9);
+});
+
+// Review: a floor's places didn't scale with a new distance correction, so rooms joined at a doorway drifted apart (or
+// into each other: two rooms overlapping by half a square metre are drawn as one room).
+test('a new distance correction scales the floor with its rooms: the kitchen stays joined below the living room', async () => {
+  const [liv, kit] = [SAMPLE_ROOMS[0], SAMPLE_ROOMS[1]];
+  const ll = await captureLooks({ ...liv, person: [] }, { looks: 1, seconds: 2.5, seed: 4 });
+  const kl = await captureLooks({ ...kit, person: [] }, { looks: 1, seconds: 2.5, seed: 4 });
+  const doorOf = (P, y) => P.openings.find(o => Math.abs((o.a[1] + o.b[1]) / 2 - y) < 0.15 && o.width < 1.2);
+  const at = c => {
+    const lp = makePlan(ll, { correction: c }), kp = makePlan(kl, { correction: c });
+    return { lp, kp };
+  };
+  // joined at correction 1, as the floor screen would
+  const { lp, kp } = at(1);
+  const lPl = truePlacement(lp, liv.scanner);
+  const L = placedPlan(lp, lPl);
+  const kTrue = truePlacement(kp, kit.scanner);
+  const opB = kp.runs.flatMap(r => r.openings).find(o => dist(place([(o.a[0] + o.b[0]) / 2, (o.a[1] + o.b[1]) / 2], kTrue), [1.45, 4.9]) < 0.1);
+  const kPl = joinAtDoor(doorOf(L, 0), opB);
+  const floor = { id: 'f', name: 'F', c: 1, rooms: [{ id: 'liv', ...lPl }, { id: 'kit', rot: kPl.rot, x: kPl.x, y: kPl.y }] };
+  for (const c of [1.06, 0.94]) {
+    const { lp: lp2, kp: kp2 } = at(c);
+    const placeAll = f => f.rooms.map((r, i) => placedPlan(i ? kp2 : lp2, r));
+    // the living room's door (the narrow opening lowest down) and the kitchen's opening nearest it
+    const mids = o => [(o.a[0] + o.b[0]) / 2, (o.a[1] + o.b[1]) / 2];
+    const doorGap = ([A, K]) => {
+      const a = A.openings.filter(o => o.width < 1.2).reduce((b, o) => (!b || mids(o)[1] < mids(b)[1] ? o : b), null);
+      const k = K.openings.reduce((b, o) => (!b || dist(mids(o), mids(a)) < dist(mids(b), mids(a)) ? o : b), null);
+      return dist(mids(a), mids(k));
+    };
+    const stale = placeAll(floor), fresh = placeAll(floorAt(floor, c));
+    assert.ok(Math.abs(doorGap(stale) - WALLS.inner) > 0.1, `at ${c} the old places put the doorways ${doorGap(stale).toFixed(3)} m apart`);
+    near(doorGap(fresh), WALLS.inner * c, 0.03, `at ${c} the doorways stay an inside wall apart`);
+    assert.equal(groupRooms(fresh.map((p, i) => ({ ...p, id: ['liv', 'kit'][i] }))).clashes.length, 0, 'and don’t overlap');
+    assert.equal(floorAt(floor, c).c, c);
+  }
+  // a room from a plan link keeps its place; a floor without a correction is taken to be at this one
+  const linked = floorAt(floor, 1.1, id => id === 'kit');
+  assert.deepEqual(linked.rooms[1], floor.rooms[1]);
+  assert.equal(floorAt({ ...floor, c: undefined }, 1.03).rooms[0].x, floor.rooms[0].x);
 });
 
 test('placements: quarter turns are exact, and unplace undoes place', () => {

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { FakeCp2102, FakeSerialPort, fakeUsb, fakeSerial, fakeAudio } from './fakes.mjs';
 import { loadApp, startSample, until, wait } from './dom.mjs';
 import { readHouse } from '../../js/store.js';
+import { previewOf } from '../../js/preview.js';
 
 const ANDROID = 'Mozilla/5.0 (Linux; Android 16; Pixel 11 Pro) Chrome/148 Mobile';
 const inches = s => { const m = s.match(/(\d+)′ (\d+)″/); return m ? +m[1] * 12 + +m[2] : NaN; };
@@ -116,6 +117,34 @@ test('the preview: worked out on the page where there’s no worker, and paused 
     await wait(200);
     assert.equal(h.app.state.preview, null, 'no preview while capturing');
   } finally { await h.cleanup(); }
+});
+
+// Review: the worker's answers went to the first question's handler, so the preview and Across froze at their first
+// figures (and never came back after another lidar was connected).
+test('the preview keeps up: every answer from the worker is used, and again after another lidar connects', async () => {
+  const made = [];
+  globalThis.Worker = class {
+    constructor(url) { made.push(url); }
+    postMessage(m) { setTimeout(() => this.onmessage({ data: { id: m.id, preview: previewOf(m.look, m.opts) } }), 5); }
+  };
+  const h = await loadApp({ settings: { countdown: 0, seconds: 2, units: 'm', across: true } });
+  try {
+    await startSample(h);
+    await until(() => h.app.state.recent.length >= 6, 4000, 'six turns');
+    h.app.askPreview();
+    await until(() => h.app.state.preview, 3000, 'a first preview');
+    const first = h.app.state.preview;
+    await wait(30);
+    h.app.askPreview();
+    await until(() => h.app.state.preview !== first, 3000, 'the next answer replaces the first');
+    // the kitchen, on a new (simulated) lidar: its own outline, an L of six walls
+    h.app.startDemo();
+    await until(() => h.app.state.sampleName === 'Kitchen' && h.app.state.lidar?.scanning && h.app.state.recent.length >= 6, 5000, 'the kitchen');
+    await wait(30);
+    h.app.askPreview();
+    await until(() => h.app.state.preview && h.app.state.preview.runs.length >= 6, 3000, 'the kitchen’s preview');
+    assert.equal(made.length, 1, 'one worker throughout');
+  } finally { delete globalThis.Worker; await h.cleanup(); }
 });
 
 test('the preview and Across can each be switched off', async () => {

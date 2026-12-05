@@ -15,14 +15,15 @@ import { previewLook, previewOf } from './preview.js';
 import { materials, materialsRows, materialsText, CEILING, WASTE } from './materials.js';
 import { shapeOf, planFromShape, checkShape, encodeLink, decodeLink, canLink } from './shape.js';
 import { layoutSheet, sheetSvg, sheetPdf, PAPER } from './sheet.js';
-import { applyEdits, checkEdits, kindEdit, addEdit, lockEdit, editText, fitOnEdge, wallNumber, WHY } from './edits.js';
+import { applyEdits, checkEdits, kindEdit, addEdit, lockEdit, editText, fitOnEdge, wallNumber, WHY, atCorrection } from './edits.js';
 import { checkPieces, middleOf } from './furniture.js';
 import { furniturePanel } from './furniture-ui.js';
 import { setupFloor, floorModel } from './floor-ui.js';
 import { makeBoard, toSegment } from './board.js';
 import { guardEdges } from './edge-guard.js';
 import { WINDOW } from './materials.js';
-import { WALLS } from './floor.js';
+import { WALLS, floorAt } from './floor.js';
+import { CAPSULE } from './express.js';
 
 const $ = id => document.getElementById(id);
 const settings = loadSettings();
@@ -105,7 +106,8 @@ const stamp = d => new Date(d).toLocaleDateString('en-US', { day: 'numeric', mon
 function planOf(rec) {
   const base = rec.shape ? planFromShape(checkShape(rec.shape))
     : makePlan(rec.looks.map(decodeLook), { correction: settings.correction, straighten: rec.straighten !== false });
-  const plan = applyEdits(base, checkEdits(rec.edits)).plan;
+  // fixes made at another distance correction, moved with the walls they're on (js/edits.js, atCorrection)
+  const plan = applyEdits(base, rec.shape ? checkEdits(rec.edits) : atCorrection(checkEdits(rec.edits), settings.correction)).plan;
   plan.furniture = checkPieces(rec.furniture);
   return plan;
 }
@@ -182,9 +184,12 @@ function renderHome() {
 
 // ---------- floors: rooms placed together ----------
 
+// A floor with its places at the distance correction in use (js/floor.js, floorAt).
+const floorNow = f => floorAt(f, settings.correction, id => !!loadRoom(id)?.shape);
+
 // The floors on Rooms, each with a small drawing of its rooms where they're placed.
 function renderFloors(rooms) {
-  const floors = listFloors();
+  const floors = listFloors().map(floorNow);
   $('floors-sec').hidden = !rooms.length && !floors.length;
   $('floors-empty').hidden = floors.length > 0;
   $('floor-list').hidden = !floors.length;
@@ -227,7 +232,7 @@ $('floor-new').addEventListener('click', () => {
   let name = 'Floor plan';
   for (let n = 2; names.has(name.toLowerCase()); n++) name = `Floor plan ${n}`;
   const f = floorUI.create(name);
-  openFloor(f.id);
+  if (f) openFloor(f.id);
 });
 
 // ---------- the house list: the rooms to measure, in order ----------
@@ -403,6 +408,17 @@ async function openLidar(transport, demo, sampleName) {
   };
   // The express scan (Settings): its one message, when Sweep goes back to the standard scan.
   lidar.onExpress = why => { renderDevice(); if (why) toast(expressMessage(why), 7000); };
+  // How this lidar writes dθ's top bit, once checked (js/lidar.js, checkSign), kept by its serial number. Never during
+  // a capture: the check stops the scan for a moment.
+  lidar.dsign = (!demo && settings.dsign?.[lidar.info.serial]) || null;
+  lidar.canPause = () => !state.capture;
+  lidar.onSign = (sign, check) => {
+    renderDevice();
+    if (check !== 'settled' || demo) return;
+    settings.dsign = { ...(settings.dsign || {}), [lidar.info.serial]: sign };
+    store();
+    if (sign === 'doc') toast('Express scan: this lidar marks negative angle corrections the way Slamtec’s protocol document says, not the way its SDK reads them. Sweep reads them that way now.', 8000);
+  };
   $('device-name').textContent = lidar.info.name;
   renderDevice();
   holdWake();
@@ -448,6 +464,9 @@ function spinRate() {
 // The preview is worked out in a worker where there is one (not in the one-file copy, which has no worker file), or
 // on the page itself, about once a second, from the last six turns. It pauses during a capture.
 let worker = null, workerFailed = single, asked = 0, waiting = false;
+// Each question to the worker, by its id, waiting for the answer: the worker's one onmessage hands each answer to the
+// question it answers (a handler that kept the first question's would drop every answer after the first).
+const takers = new Map();
 function askPreview() {
   if (waiting || state.capture || !state.lidar || (!settings.preview && !settings.across) || state.recent.length < 4) return;
   if (document.body.dataset.screen !== 'scan') return;
@@ -466,9 +485,14 @@ function askPreview() {
     try {
       if (!worker) {
         worker = new Worker('js/preview-worker.js', { type: 'module' });
-        worker.onmessage = e => { if (e.data.preview) take(e.data.preview); else waiting = false; };
-        worker.onerror = () => { workerFailed = true; worker = null; waiting = false; };
+        worker.onmessage = e => {
+          const t = takers.get(e.data.id);
+          takers.delete(e.data.id);
+          if (t && e.data.preview) t(e.data.preview); else waiting = false;
+        };
+        worker.onerror = () => { workerFailed = true; worker = null; waiting = false; takers.clear(); };
       }
+      takers.set(id, take);
       worker.postMessage({ id, look, opts });
       return;
     } catch { workerFailed = true; worker = null; }
@@ -567,6 +591,7 @@ function renderDevice() {
     ['Health', l.health ? `${l.health.text}${l.health.error ? `, code ${healthCode(l.health)}` : ''}` : '–'],
     ['Standard scan', l.rate ? `${l.rate.standard.toLocaleString('en-US')} samples a second` : 'not reported'],
     ...(l.express ? [['Express scan', expressRow(l)]] : []),
+    ...(l.express && l.expressMode?.type === CAPSULE ? [['Express angles', anglesRow(l)]] : []),
     ['Connection', l.t.label],
   ];
   dl.innerHTML = '';
@@ -575,6 +600,14 @@ function renderDevice() {
     const dd = document.createElement('dd'); dd.textContent = v;
     dl.append(dt, dd);
   }
+}
+
+// dθ's top bit (js/express.js): read as Slamtec's SDK does until a check against the standard scan says otherwise.
+function anglesRow(l) {
+  if (l.signCheck === 'checking') return 'Checking against the standard scan…';
+  const how = l.dsign === 'doc' ? 'As Slamtec’s protocol document reads them' : 'As Slamtec’s SDK reads them';
+  if (l.dsign) return `${how} (checked against the standard scan)`;
+  return l.signCheck === 'unsettled' ? `${how} (the check against the standard scan couldn’t tell)` : `${how} (no check needed yet)`;
 }
 
 function expressRow(l) {
@@ -614,11 +647,19 @@ function failCapture(text) {
   toast(text, 7000);
 }
 
+let holding = false; // a capture waiting for the express angle check
 async function capture(second = false, delay = settings.countdown) {
   if (state.capture) { cancelCapture(); toast('Capture cancelled.'); return; }
   if (!state.lidar) return;
   if (settings.cues) cues.prime(); // this tap is what lets the page make a sound once the countdown is over
   clearPreview();
+  if (state.lidar.settling) { // the express scan's angle check (js/lidar.js, checkSign) has the scan for a moment
+    if (holding) return;
+    holding = true;
+    toast('One moment: Sweep is checking the express scan against the standard scan.');
+    try { await state.lidar.settling.catch(() => {}); } finally { holding = false; }
+    if (!state.lidar || state.capture) return;
+  }
   if (!state.lidar.motorOn) await setMotor(true);
   if (!state.lidar.scanning) { try { await state.lidar.startScan(); } catch (err) { toast(explain(err), 6000); return; } }
   const c = { phase: 'countdown', revs: [], second };
@@ -703,6 +744,7 @@ function computePlan() {
   // the fixes made by hand, played back on what Sweep drew; and the furniture, which the drawing and exports carry
   r.edits ||= [];
   r.furniture ||= [];
+  if (!r.shape) r.edits = atCorrection(r.edits, settings.correction); // pinned where the walls are at this correction
   const { plan, missed } = applyEdits(state.base, r.edits);
   plan.furniture = r.furniture;
   state.plan = plan;
@@ -915,6 +957,7 @@ function closeFix() { if ($('fix-dlg').open) $('fix-dlg').close('close'); }
 
 // A new edit, played back at once: one that doesn't take (it can't, as a rule) is dropped and said so.
 function addFix(ed, says) {
+  if (!state.room.shape) ed.c = settings.correction; // the correction it was made at, so a new one can move it with its wall
   state.room.edits.push(ed);
   const i = state.room.edits.length - 1;
   closeFix();
@@ -1368,7 +1411,7 @@ async function showLink(rooms, what) {
 $('share-link').addEventListener('click', () => {
   const r = state.room, p = state.plan;
   if (!r || !p) return;
-  showLink([{ name: r.name, shape: shapeOf(p) }], `This link carries the drawing of ${r.name}: its outline, openings, furniture, name and units.`);
+  showLink([{ name: r.name, shape: shapeOf(p) }], `This link carries the drawing of ${r.name}: its outline, doors, windows and openings, the furniture Sweep saw, its name and units. Furniture you placed stays here.`);
 });
 $('link-all').addEventListener('click', () => {
   const rooms = [];
@@ -1378,7 +1421,7 @@ $('link-all').addEventListener('click', () => {
     try { rooms.push({ name: rec.name, shape: shapeOf(planOf(rec)) }); } catch { /* damaged: left out */ }
   }
   if (!rooms.length) return;
-  showLink(rooms, `This link carries the drawings of ${plural(rooms.length, 'room', 'rooms')}: outlines, openings, furniture, names and units.`);
+  showLink(rooms, `This link carries the drawings of ${plural(rooms.length, 'room', 'rooms')}: outlines, doors, windows and openings, the furniture Sweep saw, names and units. Furniture you placed stays here.`);
 });
 $('link-copy').addEventListener('click', async () => {
   if (await copyText($('link-url').value)) toast('Link copied.');
@@ -1487,7 +1530,7 @@ function sheetRooms() {
   return out;
 }
 // The floor the sheet is of, if it's of one.
-const sheetFloorRec = () => (state.sheetFloor ? listFloors().find(f => f.id === state.sheetFloor) || null : null);
+const sheetFloorRec = () => { const f = state.sheetFloor ? listFloors().find(x => x.id === state.sheetFloor) : null; return f ? floorNow(f) : null; };
 const sheetTitle = () => sheetFloorRec()?.name || settings.sheetTitle || 'Floor plan';
 const paper = () => settings.paper || (units() === 'm' ? 'a4' : 'letter');
 
@@ -1712,7 +1755,7 @@ document.addEventListener('visibilitychange', async () => {
 // The floor screen (js/floor-ui.js), with what it needs from here.
 const floorUI = setupFloor({
   $, toast, units, plural, single, newId, listRooms, listFloors, saveFloors, planFor,
-  show,
+  show, floorAt: floorNow,
   openSheet(id) { state.sheetFloor = id; show('sheet'); },
   // furniture moved on a floor stays with the room it stands in
   saveFurniture(id, list) {

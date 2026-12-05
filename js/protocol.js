@@ -136,12 +136,13 @@ export class Parser {
 
   // Wait for an express scan to start, streaming capsules of this type (js/express.js) taken usPerSample apart.
   // Resolves with the answer's type: the capsule type once capsules flow, or TYPE.SCAN if the lidar answered with a
-  // standard scan instead.
-  expectExpress(type, usPerSample = 0) {
+  // standard scan instead. opts go to the capsule decoder (how to read dθ's top bit, and whether to keep samples
+  // that set it).
+  expectExpress(type, usPerSample = 0, opts = {}) {
     if (this.want) this.want.reject(new Error('superseded'));
     this.len = 0;
     this.mode = 'descriptor';
-    return new Promise((resolve, reject) => { this.want = { express: true, type, usPerSample, resolve, reject }; });
+    return new Promise((resolve, reject) => { this.want = { express: true, type, usPerSample, opts, resolve, reject }; });
   }
 
   accepts(d) {
@@ -176,7 +177,7 @@ export class Parser {
           const want = this.want;
           this.want = null;
           if (d.type === TYPE.SCAN) this.mode = 'scan';
-          else { this.mode = 'capsule'; this.cap = new CapsuleDecoder(d.type, want.usPerSample); }
+          else { this.mode = 'capsule'; this.cap = new CapsuleDecoder(d.type, want.usPerSample, want.opts); }
           want.resolve(d.type);
         } else if (d.multiple) {
           this.mode = 'scan';

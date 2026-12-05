@@ -139,6 +139,9 @@ export function setupFloor(ctx) {
 
   function render() {
     if (!cur) return;
+    // a new distance correction since the places were saved: the floor scales with its rooms (js/floor.js, floorAt)
+    const now = ctx.floorAt ? ctx.floorAt(cur) : cur;
+    if (now !== cur) { cur = now; save(); }
     recompute();
     furn = new Map(model.placed.map(pp => [pp.id, checkPieces(ctx.planFor(pp.id)?.rec.furniture)]));
     if (document.activeElement !== $('floor-name')) $('floor-name').value = cur.name;
@@ -442,7 +445,9 @@ export function setupFloor(ctx) {
 
   return {
     open(id) {
-      cur = ctx.listFloors().find(f => f.id === id) || null;
+      const found = ctx.listFloors().find(f => f.id === id) || null;
+      cur = found && ctx.floorAt ? ctx.floorAt(found) : found;
+      if (cur && cur !== found) save(); // its places brought to the correction in use
       sel = -1;
       joinA = joinB = '';
       frame = null;
@@ -456,9 +461,9 @@ export function setupFloor(ctx) {
     // a new floor, with every saved room on it if there are only a few, placed side by side for now
     create(name) {
       cur = { id: ctx.newId(), name, created: Date.now(), updated: Date.now(), inner: WALLS.inner, outer: WALLS.outer, rooms: [], separate: [] };
+      if (ctx.floorAt) cur = ctx.floorAt(cur);
       sel = -1;
-      save();
-      return cur;
+      return save() ? cur : null; // storage full: save() has said so
     },
     board,
   };

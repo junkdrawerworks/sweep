@@ -252,6 +252,18 @@ export function floorFigures(rooms, { inner = WALLS.inner, outer = WALLS.outer }
   return { box, inside: insideArea, outside: outsideArea, footprint, outsideBox: bbox(footprint.flat()) };
 }
 
+// A floor's placements as they'd be at another distance correction. Each room planned from what the lidar saw grows or
+// shrinks about its lidar with the correction, so the places of those rooms scale too, about the floor's origin: the
+// whole floor then scales as one, and rooms joined at a doorway stay joined. A floor keeps the correction its places
+// were made at (`c`; one without it is taken to be at this one). Rooms from plan links don't change, nor do their places.
+export function floorAt(floor, correction, fromLink = () => false) {
+  if (!floor || !(correction > 0)) return floor;
+  if (!(floor.c > 0.5 && floor.c < 2)) return { ...floor, c: correction }; // none, or none a tape check could give
+  if (Math.abs(floor.c - correction) < 1e-9) return floor;
+  const k = correction / floor.c, r4 = v => Math.round(v * 10000) / 10000;
+  return { ...floor, c: correction, rooms: floor.rooms.map(r => (fromLink(r.id) ? r : { ...r, x: r4((r.x || 0) * k), y: r4((r.y || 0) * k) })) };
+}
+
 // Somewhere to put a room newly added to the floor: to the right of what's there, a metre clear, bottoms level.
 export function besideFloor(plan, placed) {
   if (!placed.length) return { rot: 0, x: 0, y: 0 };

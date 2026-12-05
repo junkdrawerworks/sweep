@@ -183,8 +183,10 @@ const le = (v, n) => Array.from({ length: n }, (_, k) => (v >>> (8 * k)) & 0xff)
 // The simulated lidar: commands in, answers and a measurement stream out.
 // Express scan options: firmware ([major, minor], 1.29 by default: express from 1.17, the mode list from 1.24),
 // express ('legacy' capsules, 'dense' ones, 'none' for no express mode in the list, or 'standard' for a lidar that
-// answers EXPRESS_SCAN with a standard scan), and offset (metres: how far off the turret's axis the A1 sees, which
-// sets the angle correction dθ each legacy sample carries).
+// answers EXPRESS_SCAN with a standard scan), offset (metres: how far off the turret's axis the A1 sees, which
+// sets the angle correction dθ each legacy sample carries), and dtheta ({ sign, bias }: how this lidar writes dθ's top
+// bit, 'sdk' as part of the number or 'doc' as a sign as Slamtec's protocol document says, and degrees added to every
+// dθ, so a test can make the bit matter: Slamtec's two documents disagree, and a real A1 is needed to say which is right).
 export class SimLidar {
   constructor(spec, opts = {}) {
     this.spec = spec;
@@ -211,6 +213,7 @@ export class SimLidar {
     this.modes = simModes(this.expressKind);
     this.typical = this.modes.length - 1;
     this.offset = opts.offset ?? 0.015;
+    this.dtheta = { sign: 'sdk', bias: 0, ...opts.dtheta };
     this.xs = null; // while it streams capsules: { type, n, sps, first, w, samples }
   }
 
@@ -367,13 +370,17 @@ export class SimLidar {
   }
 
   expressSample(e, type) {
-    let dq3 = 0;
+    let dq3 = 0, d8 = 0; // dθ's bits, and what they mean in 1/8 degree as this lidar writes them
     if (type === TYPE.CAPSULE) {
       const sc = this.spec.scanner, phi = (sc.heading + e) * DEG;
       const near = cast(this.room, [sc.x, sc.y], [Math.sin(phi), Math.cos(phi)]).t;
-      if (near < Infinity) dq3 = Math.min(63, Math.round((8 * Math.atan2(this.offset, near)) / DEG));
+      if (near < Infinity) {
+        const { sign, bias } = this.dtheta;
+        const want = Math.round(8 * (Math.atan2(this.offset, near) / DEG + bias));
+        if (sign === 'doc') { d8 = Math.max(-31, Math.min(31, want)); dq3 = d8 < 0 ? 0x20 | -d8 : d8; } else { d8 = dq3 = Math.max(0, Math.min(63, want)); }
+      }
     }
-    const [q, r] = this.measure(e - dq3 / 8);
+    const [q, r] = this.measure(e - d8 / 8);
     return { mm: q ? r * 1000 : 0, dq3 };
   }
 

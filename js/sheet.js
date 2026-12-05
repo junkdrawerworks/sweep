@@ -9,7 +9,7 @@ import { textWidth, pdfBytes } from './pdf.js';
 import { bbox, norm, sub } from './geom.js';
 import { labelSpot } from './render.js';
 import { corners } from './furniture.js';
-import { materials } from './materials.js';
+import { materials, WINDOW } from './materials.js';
 
 export const PAPER = {
   letter: { w: 612, h: 792, name: 'Letter', css: '8.5in 11in' },
@@ -82,7 +82,7 @@ export function layoutSheet(rooms, o = {}) {
     F ? `about ${fmtArea(F.outside, units)} to the outside walls` : ''].filter(Boolean).join('  ·  '), 9, { fill: C.soft });
 
   // ---- the table and notes at the foot, measured first so the drawings get the rest ----
-  const mats = rooms.map(r => materials(r.plan, { ceiling: r.ceiling, waste: o.waste ?? 0.1 }));
+  const mats = rooms.map(r => materials(r.plan, { ceiling: r.ceiling, waste: o.waste ?? 0.1, windowHeight: WINDOW[units] })); // as the plan screen has them
   const head = ['Room', 'Size', 'Area'];
   const waste = Math.round((o.waste ?? 0.1) * 100);
   if (o.withMaterials) head.push(waste ? `Flooring +${waste}%` : 'Flooring', 'Baseboard', 'Walls');

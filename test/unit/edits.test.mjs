@@ -2,7 +2,7 @@
 // tape with the plan stretching round it, edits surviving a re-plan, and saying which can't.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyEdits, kindEdit, addEdit, lockEdit, editText, checkEdits, fitOnEdge } from '../../js/edits.js';
+import { applyEdits, kindEdit, addEdit, lockEdit, editText, checkEdits, fitOnEdge, atCorrection } from '../../js/edits.js';
 import { makePlan } from '../../js/plan.js';
 import { shapeOf, planFromShape, checkShape } from '../../js/shape.js';
 import { materials } from '../../js/materials.js';
@@ -97,6 +97,38 @@ test('edits survive a re-plan: a distance correction and a second look', async (
   // with only the first look, the person hid the door: that fix can't go back, and says so
   const { missed } = applyEdits(makePlan(livingLooks.slice(0, 1)), edits);
   assert.deepEqual(missed, [{ i: 0, why: 'gone' }]);
+});
+
+// Review: fixes are pinned in metres, and a distance correction scales the plan about the lidar, so a 5% correction moved
+// a wall 4 m out 20 cm and its fixes were left out. Each edit now carries the correction it was made at.
+test('edits survive a large distance correction: they move with their walls, and a lock still holds the tape length', async () => {
+  for (const spec of SAMPLE_ROOMS) {
+    const looks = await captureLooks({ ...spec, person: [] }, { seconds: 2.5, seed: 3 });
+    const base = makePlan(looks);
+    const edits = base.edges.filter(e => e.kind === 'opening').map(e => kindEdit(e, 'door'));
+    // a window in the middle of the seen wall farthest from the lidar, and the longest wall locked 3 cm longer
+    const far = base.edges.filter(e => e.kind === 'wall' && e.len > 1.2).sort((a, b) => Math.hypot(...b.a) - Math.hypot(...a.a))[0];
+    edits.push(addEdit(far, fitOnEdge(far, [(far.a[0] + far.b[0]) / 2, (far.a[1] + far.b[1]) / 2], 0.8), 0.8, 'window'));
+    const longest = base.runs.slice().sort((a, b) => b.len - a.len)[0];
+    edits.push(lockEdit(longest, longest.len + 0.03));
+    for (const e of edits) e.c = 1;
+    for (const c of [1.06, 1.08, 1.12, 0.94]) {
+      const re = makePlan(looks, { correction: c });
+      if (c >= 1.08) assert.ok(applyEdits(re, edits).missed.length > 0, `${spec.name} at ${c}: unscaled, some are lost (the bug)`);
+      const moved = atCorrection(edits, c);
+      const { plan, missed } = applyEdits(re, moved);
+      assert.deepEqual(missed, [], `${spec.name} at ${c}: every fix found again`);
+      assert.ok(plan.runs.some(r => r.locked && Math.abs(r.len - edits.at(-1).len) < 1e-9), `${spec.name} at ${c}: the lock holds the tape length`);
+      assert.equal(plan.openings.filter(o => o.kind === 'window').length, 1, `${spec.name} at ${c}: the window`);
+      assert.ok(moved.every(e => e.c === c), 'now pinned at the new correction');
+      near(moved.at(-1).len, edits.at(-1).len, 1e-9, 'a tape reading doesn’t scale');
+    }
+  }
+  // without a recorded correction (or one no tape check could give), an edit is left as it is
+  const [plain] = atCorrection([{ t: 'kind', at: [1, 2], dir: [1, 0], len: 1, kind: 'door' }], 1.05);
+  assert.deepEqual(plain.at, [1, 2]);
+  assert.equal(checkEdits([{ t: 'kind', at: [1, 2], dir: [1, 0], len: 1, kind: 'door', c: 7 }])[0].c, undefined);
+  assert.equal(checkEdits([{ t: 'kind', at: [1, 2], dir: [1, 0], len: 1, kind: 'door', c: 1.03 }])[0].c, 1.03);
 });
 
 test('edits that can’t be put back say why: gone, clashing with a lock, or crossing the outline', () => {

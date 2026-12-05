@@ -30,7 +30,11 @@
   reads (legacy, or dense). If there isn't one, if the lidar doesn't start it, or if its capsules keep failing their
   checks, Sweep goes back to the standard scan and says why; the lidar's details say whether it's in use. Each
   express turn counts as two passes for the plan, so a surface that only returns now and then (glass) isn't kept
-  any more easily than on the standard scan.
+  any more easily than on the standard scan. Each sample carries an angle correction whose top bit Slamtec's SDK reads
+  as part of the number and its protocol document calls a sign. The first time samples set that bit, Sweep takes a
+  second of standard scan (the lidar standing still, never during a capture), keeps whichever reading puts those
+  samples where the standard scan sees things, and remembers it for that lidar by its serial number. The details show
+  it under Express angles.
 - **A second look.** Anything close to the lidar, usually you, hides part of the room. Sweep says how many degrees
   were blocked; move to the other side, tap Second look, and it combines the two. If the lidar turned a little in
   between (the stand on its tripod screw, a tug on the cable), Sweep turns the second look back to fit the first; if
@@ -59,8 +63,9 @@
   lidar saw as solid and a door, window or opening goes in where you tapped, as wide as you say. Lock a wall to your
   tape and the plan stretches at one end of it (the end next to a guess, if there is one), the walls either side
   growing or shrinking with it, for that room only. Each fix is listed with Remove, and Undo takes back the last.
-  Fixes are pinned to where they are on the plan, not to wall numbers, so they survive a second look, a new distance
-  correction or Straighten walls; one that no longer fits (a doorway a later look didn't find, a lock that would undo
+  Fixes are pinned to where they are on the plan, not to wall numbers, and move with their walls when a new distance
+  correction makes the room bigger or smaller, so they survive a second look, a new correction or Straighten walls; one
+  that no longer fits (a doorway a later look didn't find, a lock that would undo
   another) is left out, and the plan says which and why. Doors are drawn with their swing and windows as glazing.
 - **Furniture.** Add furniture from the usual sizes (sofa, beds, dining table, desk, dresser, rugs) or type a name and
   a size. Tap a piece to pick it up, then drag it; near a wall it settles against it. With a keyboard, the arrow keys
@@ -76,6 +81,7 @@
   beyond a wall the other saw, the wall wins. The floor shows its overall size, the floor inside the walls added up,
   and an estimate of the area to the outside walls (each room grown by half an inside wall and joined, plus an outside
   wall, 6″ unless you change it), labelled as an estimate: a listing's square footage comes from the public record.
+  A new distance correction scales the floor with its rooms, so rooms joined at a doorway stay joined.
   Floors are kept, go in backups, and export as an image, a drawing, a DXF with every room, or the one-page sheet.
 - **Materials.** Under each plan: flooring with an allowance for waste, baseboard, and wall area at the ceiling height
   you type, with Copy the figures. Sweep can't tell a door from a window, so every opening is left out of the

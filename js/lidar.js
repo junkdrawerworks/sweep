@@ -6,7 +6,7 @@
 // DTR says, so Sweep never relies on stopping it.
 
 import { CMD, TYPE, LENGTH, ANY, Parser, command, parseInfo, parseHealth, parseSampleRate } from './protocol.js';
-import { CONF, READABLE, expressRequest, confRequest, parseConf, confU16, confU32, confText, pickMode } from './express.js';
+import { CONF, READABLE, expressRequest, confRequest, parseConf, confU16, confU32, confText, pickMode, chooseSign } from './express.js';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
@@ -31,6 +31,12 @@ export const EXPRESS_WHY = {
 };
 export const expressMessage = why => `Express scan: ${why}. Sweep is using the standard scan.`;
 
+// dθ's top bit (js/express.js, dtheta): Slamtec's SDK reads it as part of the number, its protocol document as a sign.
+// The first time express samples set it, Sweep checks which reading puts them where a short standard scan of the same
+// scene sees things, and keeps that one for this lidar.
+const MIN_PROBE = 120; // samples with the bit set before it's worth checking
+const REFERENCE_MS = 1200; // the standard scan to check against: about seven turns
+
 // Firmware as one number, major in the high byte (1.24 is 0x118), as Slamtec's SDK compares it.
 const firmwareCode = info => { const [a, b] = String(info?.firmware || '0.0').split('.').map(Number); return ((a || 0) << 8) | (b || 0); };
 
@@ -51,7 +57,6 @@ export class Lidar {
       this.parser.reset('disconnected');
       if (this.onClose) this.onClose(err);
     };
-    this.parser.onNodes = nodes => { if (this.onNodes) this.onNodes(nodes); };
     // Express scan. Nothing below runs unless `express` is on.
     this.express = express; // the setting: use the express scan where the lidar offers it
     this.expressMode = null; // the express mode in use: { id, type, us, name }
@@ -61,13 +66,22 @@ export class Lidar {
     this.onExpress = null; // (why) => void: the express scan started (why is null) or Sweep went back to standard
     this.probed = undefined; // the express mode to ask for, once worked out; null for none
     this.parser.onCapsules = c => this.watchCapsules(c);
+    this.tap = null; // (nodes) => void: a look at the measurements as they pass (the standard scan checked against)
+    this.parser.onNodes = nodes => { if (this.tap) this.tap(nodes); if (this.onNodes) this.onNodes(nodes); };
+    // How to read dθ's top bit: 'sdk' or 'doc' once known (the app keeps it for each lidar by its serial number), else
+    // null: read as the SDK does, and checked against the standard scan when samples first set it.
+    this.dsign = null;
+    this.signCheck = null; // null (not needed yet), 'checking', 'settled' or 'unsettled' (the check couldn't tell)
+    this.onSign = null; // (dsign, signCheck) => void, as the check starts and ends
+    this.canPause = () => true; // whether the scan may stop for the check now (the app says no during a capture)
+    this.settling = null; // the check underway, as a promise
   }
 
   // Switching the setting on or off; on gives the express scan a fresh try. The next startScan() uses it.
   setExpress(on) {
     this.express = on;
     this.expressMode = null;
-    if (on) { this.expressWhy = null; this.probed = undefined; }
+    if (on) { this.expressWhy = null; this.probed = undefined; if (this.signCheck === 'unsettled') this.signCheck = null; }
   }
 
   get kind() { return this.t.kind; }
@@ -135,7 +149,9 @@ export class Lidar {
     if (this.probed === undefined) this.probed = await this.probeExpress();
     const m = this.probed;
     if (!m) return false;
-    const started = this.parser.expectExpress(m.type, m.us);
+    // dθ read as found for this lidar; if that isn't known yet, the samples that would tell are kept to check
+    const opts = { sign: this.dsign || 'sdk', probe: !this.dsign && !this.signCheck };
+    const started = this.parser.expectExpress(m.type, m.us, opts);
     await this.t.write(expressRequest(m.id));
     let type;
     try { type = await timeout(started, 2000, 'no express scan'); } catch (err) {
@@ -199,12 +215,51 @@ export class Lidar {
   // Capsules that keep failing their checks (js/express.js, CapsuleDecoder.failing) mean the link or the format isn't
   // what Sweep expects: back to the standard scan. Not from inside the parser, which is mid-stream.
   watchCapsules(c) {
+    if (c.probe && c.probe.length >= MIN_PROBE && this.scanning && this.expressMode && !this.falling && !this.settling && this.canPause()) {
+      const probe = c.probe;
+      c.probe = null;
+      this.settling = Promise.resolve().then(() => this.checkSign(probe)).finally(() => { this.settling = null; });
+      return;
+    }
     if (!this.scanning || !this.expressMode || this.falling || !c.failing()) return;
     this.falling = true;
     Promise.resolve().then(async () => {
       this.giveUpExpress(EXPRESS_WHY.checks);
       try { await this.startScan(); } catch { /* gone, or not answering: the app sees the scan stop */ } finally { this.falling = false; }
     });
+  }
+
+  // The check: a short standard scan of the same scene, then whichever reading of dθ's top bit puts the kept samples
+  // where it sees things (js/express.js, chooseSign). Then the express scan again, read that way. The lidar must stand
+  // still meanwhile, as it does on its tripod; the app holds a capture back until this is done.
+  async checkSign(probe) {
+    this.signCheck = 'checking';
+    if (this.onSign) this.onSign(this.dsign, this.signCheck);
+    let r = { sign: null };
+    try {
+      const reference = await this.standardScan(REFERENCE_MS);
+      r = chooseSign(reference, probe);
+    } catch { /* gone, or not answering */ }
+    if (r.sign) this.dsign = r.sign;
+    this.signCheck = r.sign ? 'settled' : 'unsettled';
+    this.signResult = r;
+    if (this.onSign) this.onSign(this.dsign, this.signCheck);
+    // the express scan again, unless the setting went off or the motor was stopped meanwhile (the page hidden, Stop the motor)
+    try { if (this.express && !this.expressWhy && this.motorOn) await this.startScan(); } catch { /* the app sees the scan stop */ }
+  }
+
+  // A standard scan for `ms`, its measurements collected as [q6, q2]: what the lidar's own angle correction says.
+  async standardScan(ms) {
+    await this.stop();
+    await wait(20);
+    const pts = [];
+    const started = this.parser.expect(TYPE.SCAN, LENGTH.SCAN);
+    await this.t.write(command(CMD.SCAN));
+    await timeout(started, 2000, 'did not start');
+    this.scanning = true;
+    this.tap = nodes => { for (const n of nodes) if (n.quality > 0 && n.q2 > 0) pts.push([n.q6, n.q2]); };
+    try { await wait(ms); } finally { this.tap = null; }
+    return pts;
   }
 
   async stop() {

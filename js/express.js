@@ -21,7 +21,10 @@
 //   bytes 4-83  legacy capsule (answer type 0x82): 16 cabins of 5 bytes, two samples each. Per sample a little-endian
 //               16-bit word, the distance in mm in bits 2-15 and bits 4-5 of the sample's angle correction dθ in bits
 //               0-1; then one byte with bits 0-3 of the first sample's dθ in its low nibble and the second's in its
-//               high nibble. dθ is in 1/8 degree; the SDK reads its 6 bits as 0 to 63 and subtracts.
+//               high nibble. dθ is in 1/8 degree; the SDK reads its 6 bits as 0 to 63 and subtracts. Slamtec's
+//               protocol document says the top bit is a sign bit instead. The two readings differ only for a sample
+//               with that bit set; Sweep reads it as the SDK does until it has checked which reading puts such samples
+//               where the standard scan sees the same things (chooseSign below, and Lidar.checkSign).
 //               dense capsule (answer type 0x85): 40 little-endian 16-bit distances in mm, no dθ.
 //   The checksum is the XOR of bytes 2 to 83.
 // A capsule's samples are spread evenly from its start angle to the next capsule's, so they can be placed only once
@@ -94,6 +97,18 @@ export function pickMode(modes) {
   return ok.find(m => m.typical) || ok.sort((a, b) => a.us - b.us)[0] || null;
 }
 
+// dθ in 1/8 degree from its 6 bits, read as Slamtec's SDK does ('sdk': 0 to 63) or as its protocol document says
+// ('doc': bit 5 the sign, bits 0-4 the size, so -31 to 31).
+export const DTHETA_SIGN = 0x20;
+export const dtheta = (dq3, sign = 'sdk') => (sign === 'doc' && dq3 & DTHETA_SIGN ? -(dq3 & 0x1f) : dq3);
+// A sample's angle in 1/64 degree, wrapped into [0, 360), from its angle before dθ (1/65536 degree) and its dθ bits.
+export function angleOf(base, dq3, sign = 'sdk') {
+  let q6 = (base - (dtheta(dq3, sign) << 13)) >> 10;
+  if (q6 < 0) q6 += 360 << 6;
+  if (q6 >= 360 << 6) q6 -= 360 << 6;
+  return q6;
+}
+
 const syncs = (b, i) => (b[i] >> 4) === 0xa && (b[i + 1] >> 4) === 0x5;
 const sent = (b, i) => (b[i] & 0xf) | ((b[i + 1] & 0xf) << 4);
 export function capsuleChecksum(b, i = 0) {
@@ -157,20 +172,56 @@ export function angleDiff8(w1, w2) {
 // The samples of capsule `prev`, placed by the start angle of `next`, exactly as the SDK does it
 // (_onScanNodeCapsuleData, _onScanNodeDenseCapsuleData): angles in 1/64 degree (q6) and distances in 1/4 mm (q2),
 // each with `base`, its angle before dθ in 1/65536 degree (it can pass 360), which says where a turn starts.
-export function placeSamples(prev, next, type) {
+// `sign` says how to read dθ's top bit (dtheta above): as the SDK does unless Sweep has found otherwise.
+export function placeSamples(prev, next, type, sign = 'sdk') {
   const diff8 = angleDiff8(prev.w, next.w);
   const n = perCapsule(type);
   const inc = type === DENSE ? Math.trunc((diff8 << 8) / 40) : diff8 << 3; // q16 a sample
   let raw = (prev.w << 2) << 8; // q16
   const out = [];
   for (let k = 0; k < n; k++) {
-    let q6 = (raw - (prev.dq3[k] << 13)) >> 10;
-    if (q6 < 0) q6 += 360 << 6;
-    if (q6 >= 360 << 6) q6 -= 360 << 6;
-    out.push({ q6, q2: prev.q2[k], base: raw });
+    out.push({ q6: angleOf(raw, prev.dq3[k], sign), q2: prev.q2[k], base: raw, dq3: prev.dq3[k] });
     raw += inc;
   }
   return out;
+}
+
+// Which reading of dθ's top bit is right, from samples that had it set ({ q2, sdk, doc }: the distance, and the angle
+// each reading gives) and a standard scan of the same scene taken with the lidar standing still ([q6, q2] pairs: the
+// lidar works out those angles itself). For each sample, the standard scan's distance nearest each candidate angle
+// (within 0.6 degree); the reading whose distances agree is the right one. The two readings put a sample at least 4
+// degrees apart, so on walls seen at a slant, and at corners and door jambs, the wrong one lands on a different
+// distance. Needs `min` samples with a reference on both sides, a median disagreement under 3%, and half the other's.
+export function chooseSign(reference, probe, { min = 40 } = {}) {
+  const ref = (reference || []).filter(r => r[1] > 0).sort((a, b) => a[0] - b[0]);
+  const FULL = 360 << 6, TOL = 38; // 0.6 degree in 1/64
+  const near = q6 => {
+    if (!ref.length) return null;
+    let lo = 0, hi = ref.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (ref[m][0] < q6) lo = m + 1; else hi = m; }
+    let best = null, bd = TOL + 1;
+    for (const j of [lo - 1, lo, 0, ref.length - 1]) {
+      if (j < 0 || j >= ref.length) continue;
+      let d = Math.abs(ref[j][0] - q6);
+      d = Math.min(d, FULL - d);
+      if (d < bd) { bd = d; best = ref[j][1]; }
+    }
+    return bd <= TOL ? best : null;
+  };
+  const errs = { sdk: [], doc: [] };
+  for (const p of probe || []) {
+    const a = near(p.sdk), b = near(p.doc);
+    if (a === null || b === null) continue;
+    const scale = Math.max(p.q2, 1200); // q2 is in 1/4 mm: nothing counts as closer than 30 cm
+    errs.sdk.push(Math.abs(a - p.q2) / scale);
+    errs.doc.push(Math.abs(b - p.q2) / scale);
+  }
+  const n = errs.sdk.length;
+  if (n < min) return { sign: null, n };
+  const med = a => a.sort((x, y) => x - y)[a.length >> 1];
+  const sdk = med(errs.sdk), doc = med(errs.doc);
+  const sign = sdk < 0.03 && sdk < doc * 0.5 ? 'sdk' : doc < 0.03 && doc < sdk * 0.5 ? 'doc' : null;
+  return { sign, n, sdk, doc };
 }
 
 // The fastest the A1 turns is 10 a second (datasheet); a capsule whose start angle runs further ahead of the last
@@ -178,13 +229,17 @@ export function placeSamples(prev, next, type) {
 const MAX_HZ = 15;
 const WINDOW = 48; // capsules
 const QUIET = 2048; // bytes with no capsule passing its checks
+export const PROBE = 400; // samples with dθ's top bit set, kept to check how to read it
 
 // The capsule stream: finds capsules, checks them, places their samples, and keeps count of what failed. scan() takes
 // what's buffered and hands back measurements in the standard scan's shape, { start, quality, q6, q2 }, plus passes
 // (PASSES); the capsules carry no quality, so (as the SDK does) a sample with a distance gets 47 and one without 0.
 export class CapsuleDecoder {
-  constructor(type, usPerSample = 0) {
+  // opts: sign (how to read dθ's top bit), probe (true: keep the samples with that bit set, for chooseSign)
+  constructor(type, usPerSample = 0, { sign = 'sdk', probe = false } = {}) {
     this.type = type;
+    this.sign = sign;
+    this.probe = probe && type !== DENSE ? [] : null; // dense capsules carry no dθ
     this.n = perCapsule(type);
     this.maxDiff8 = Math.ceil(this.n * (usPerSample || 500) * 1e-6 * 360 * MAX_HZ * 256);
     this.prev = null; // the last capsule, waiting for the next one to place its samples
@@ -219,7 +274,7 @@ export class CapsuleDecoder {
       if (cap.start) this.prev = null;
       if (this.prev) {
         if (angleDiff8(this.prev.w, cap.w) > this.maxDiff8) this.count('broken');
-        else this.emit(placeSamples(this.prev, cap, this.type), out);
+        else this.emit(placeSamples(this.prev, cap, this.type, this.sign), out);
       }
       this.prev = cap;
     }
@@ -233,6 +288,9 @@ export class CapsuleDecoder {
       this.last = base;
       const ok = s.q2 > 0 && s.q2 <= 0xffff; // a 16-bit distance in mm (dense) can pass what a q2 holds
       out.push({ start, quality: ok ? 47 : 0, q6: s.q6, q2: ok ? s.q2 : 0, passes: PASSES });
+      if (this.probe && ok && s.dq3 & DTHETA_SIGN && this.probe.length < PROBE) {
+        this.probe.push({ q2: s.q2, sdk: angleOf(s.base, s.dq3, 'sdk'), doc: angleOf(s.base, s.dq3, 'doc') });
+      }
     }
   }
 

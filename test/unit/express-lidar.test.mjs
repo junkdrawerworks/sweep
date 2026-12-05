@@ -7,19 +7,19 @@ import assert from 'node:assert/strict';
 import { Lidar, EXPRESS_WHY, expressMessage } from '../../js/lidar.js';
 import { SimTransport } from '../../js/transports.js';
 import { SimLidar, SAMPLE_ROOMS, buildRoom } from '../../js/sim.js';
-import { expressRequest, decodeCapsule, CAPSULE, PASSES } from '../../js/express.js';
+import { expressRequest, decodeCapsule, CAPSULE, PASSES, chooseSign } from '../../js/express.js';
 import { TYPE, LENGTH, Parser } from '../../js/protocol.js';
 import { makePlan } from '../../js/plan.js';
 import { decodeLook, encodeLook } from '../../js/capture.js';
 import { loadSettings } from '../../js/store.js';
 import { captureLooks, truth } from './helpers.mjs';
 import { FakeCp2102, fakeUsb } from './fakes.mjs';
-import { loadApp, until, wait, startSample } from './dom.mjs';
+import { loadApp, until, wait, startSample, Storage } from './dom.mjs';
 import { rng } from '../../js/geom.js';
 
 const PIXEL = 'Mozilla/5.0 (Linux; Android 16; Pixel 11 Pro) Chrome/148 Mobile';
 
-async function connect(sim, opts) {
+async function connect(sim, opts, before) {
   const t = new SimTransport(sim);
   const sent = [];
   const write = t.write.bind(t);
@@ -30,6 +30,7 @@ async function connect(sim, opts) {
   let count = 0;
   lidar.onNodes = ns => { count += ns.length; };
   await lidar.open();
+  if (before) before(lidar);
   await lidar.startScan();
   const rate = async (ms = 1000) => { const c0 = count; await wait(ms); return ((count - c0) * 1000) / ms; };
   return { sim, t, lidar, sent, why, rate };
@@ -252,5 +253,114 @@ test('the app: a lidar without express scan says so once, and the details say wh
     assert.equal(h.toast(), 'Express scan: not offered by this lidar (firmware 1.15). Sweep is using the standard scan.');
     assert.equal(rows(h)['Express scan'], 'Not in use: not offered by this lidar (firmware 1.15)');
     assert.equal(h.app.state.lidar.parser.mode, 'scan');
+  } finally { await h.cleanup(dev); }
+});
+
+// ---------- dθ's top bit (review) ----------
+// Slamtec's SDK reads dθ's six bits as 0 to 63; its protocol document calls the top bit a sign. They agree until a
+// sample sets that bit. The first time express samples set it, Sweep takes a short standard scan of the same scene and
+// keeps whichever reading puts those samples where the standard scan sees things. The simulator writes the bit either
+// way, with dθ shifted so that it's set on most samples.
+
+// How far each measurement lands from the room's surfaces (metres), the median.
+function offWalls(spec, nodes) {
+  const room = buildRoom(spec);
+  const seg = (q, a, b) => {
+    const e = [b[0] - a[0], b[1] - a[1]], L2 = e[0] ** 2 + e[1] ** 2;
+    const t = Math.max(0, Math.min(1, ((q[0] - a[0]) * e[0] + (q[1] - a[1]) * e[1]) / L2));
+    return Math.hypot(q[0] - a[0] - e[0] * t, q[1] - a[1] - e[1] * t);
+  };
+  const err = [];
+  for (const n of nodes) {
+    if (!n.quality) continue;
+    const r = n.q2 / 4000, a = ((spec.scanner.heading + n.q6 / 64) * Math.PI) / 180;
+    const q = [spec.scanner.x + r * Math.sin(a), spec.scanner.y + r * Math.cos(a)];
+    let m = Infinity;
+    for (const sg of room.segs) m = Math.min(m, seg(q, sg.a, sg.b));
+    for (const c of room.circles) m = Math.min(m, Math.abs(Math.hypot(q[0] - c.c[0], q[1] - c.c[1]) - c.r));
+    err.push(m);
+  }
+  err.sort((x, y) => x - y);
+  return { median: err[err.length >> 1], n: err.length };
+}
+const collect = async (lidar, ms) => { const got = []; lidar.onNodes = ns => got.push(...ns); await wait(ms); lidar.onNodes = null; return got; };
+
+test('dθ’s top bit: checked against a standard scan the first time samples set it, and read the way that fits', async () => {
+  const spec = { ...SAMPLE_ROOMS[0], person: [] };
+  for (const [sign, bias] of [['doc', -2], ['sdk', 4.5]]) {
+    const told = [];
+    const c = await connect(new SimLidar(spec, { seed: 5, chunk: 48, dtheta: { sign, bias } }), { express: true }, l => { l.onSign = (d, chk) => told.push([d, chk]); });
+    try {
+      await until(() => c.lidar.signCheck === 'settled' || c.lidar.signCheck === 'unsettled', 6000, `${sign}: the check should finish`);
+      assert.equal(c.lidar.dsign, sign, `${sign}: ${JSON.stringify(c.lidar.signResult)}`);
+      assert.deepEqual(told, [[null, 'checking'], [sign, 'settled']]);
+      // a standard scan between two express requests, then express again, read the way that fits
+      await until(() => c.lidar.parser.mode === 'capsule' && c.lidar.scanning, 3000, `${sign}: express again`);
+      const k = cmds(c.sent), first = k.indexOf(0x82);
+      assert.ok(first >= 0 && k.indexOf(0x20, first) > first && k.lastIndexOf(0x82) > k.indexOf(0x20, first), `${sign}: ${k.map(x => x.toString(16))}`);
+      assert.equal(c.lidar.parser.cap.sign, sign);
+      assert.equal(c.lidar.parser.cap.probe, null, 'nothing more kept');
+      const on = offWalls(spec, await collect(c.lidar, 800));
+      assert.ok(on.n > 2000 && on.median < 0.01, `${sign}: read that way, the points are ${on.median} m from the walls (${on.n})`);
+    } finally { await c.lidar.close(); }
+    // the other reading, given as known: no check, and the points land off the walls (so the check is what put them on)
+    const wrong = await connect(new SimLidar(spec, { seed: 5, chunk: 48, dtheta: { sign, bias } }), { express: true }, l => { l.dsign = sign === 'doc' ? 'sdk' : 'doc'; });
+    try {
+      const off = offWalls(spec, await collect(wrong.lidar, 800));
+      assert.ok(off.median > 0.03, `${sign} read the other way: ${off.median} m from the walls`);
+      assert.equal(wrong.lidar.signCheck, null, 'no check when the reading is known');
+      assert.equal(cmds(wrong.sent).filter(x => x === 0x20).length, 0, 'and no standard scan');
+    } finally { await wrong.lidar.close(); }
+  }
+});
+
+test('dθ’s top bit in an ordinary room: no sample sets it, so there’s nothing to check and the scan runs on', async () => {
+  const c = await connect(sim(), { express: true });
+  try {
+    await wait(2500);
+    assert.equal(c.lidar.signCheck, null);
+    assert.equal(c.lidar.dsign, null);
+    assert.equal(c.lidar.parser.cap.sign, 'sdk');
+    assert.ok(c.lidar.parser.cap.probe.length < 120, `${c.lidar.parser.cap.probe.length} samples with the bit set`);
+    assert.equal(cmds(c.sent).filter(x => x === 0x20).length, 0, 'no standard scan');
+    const r = await c.rate();
+    assert.ok(r > 3600 && r < 4400, `${r} a second`);
+  } finally { await c.lidar.close(); }
+});
+
+test('chooseSign: too few samples, or no standard scan to check against, settles nothing', () => {
+  const ref = Array.from({ length: 2000 }, (_, i) => [Math.round((i * 360 * 64) / 2000), 8000]);
+  const probe = Array.from({ length: 30 }, (_, i) => ({ q2: 8000, sdk: i * 64, doc: i * 64 + 300 }));
+  assert.equal(chooseSign(ref, probe).sign, null, 'thirty samples are too few');
+  assert.equal(chooseSign([], probe.concat(probe, probe)).sign, null, 'no reference');
+  // a round room (every distance the same): both readings fit, so it can't tell
+  assert.equal(chooseSign(ref, probe.concat(probe, probe)).sign, null);
+});
+
+test('the app: a lidar that writes dθ’s top bit as a sign is checked once, kept by its serial number, and said', async () => {
+  const storage = new Storage();
+  const lidar = () => new FakeCp2102({ ...SAMPLE_ROOMS[0], person: [] }, { sim: { dtheta: { sign: 'doc', bias: -2 } } });
+  let dev = lidar();
+  let h = await loadApp({ storage, usb: fakeUsb(dev), ua: PIXEL, settings: { countdown: 0, seconds: 2, express: true } });
+  let serial;
+  try {
+    await h.$('connect').click();
+    await until(() => h.app.state.lidar?.expressMode, 3000, 'express');
+    assert.equal(rows(h)['Express angles'], 'As Slamtec’s SDK reads them (no check needed yet)');
+    await until(() => h.app.state.lidar?.signCheck === 'settled', 6000, 'the check should settle');
+    serial = h.app.state.lidar.info.serial;
+    assert.equal(JSON.parse(storage.getItem('sweep.v1.settings')).dsign[serial], 'doc');
+    assert.match(h.toast(), /the way Slamtec’s protocol document says/);
+    assert.equal(rows(h)['Express angles'], 'As Slamtec’s protocol document reads them (checked against the standard scan)');
+  } finally { await h.cleanup(dev); }
+  // the same lidar another day: read that way from the start, with no check
+  dev = lidar();
+  h = await loadApp({ storage, usb: fakeUsb(dev), ua: PIXEL });
+  try {
+    await h.$('connect').click();
+    await until(() => h.app.state.lidar?.expressMode && h.app.state.lidar.parser.cap, 3000, 'express');
+    assert.equal(h.app.state.lidar.info.serial, serial);
+    assert.equal(h.app.state.lidar.dsign, 'doc');
+    assert.equal(h.app.state.lidar.parser.cap.probe, null);
   } finally { await h.cleanup(dev); }
 });

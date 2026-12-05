@@ -140,6 +140,10 @@ await until(() => page.locator('#preview-note').isVisible(), 6000, 'the outline 
 check(/^Outline preview: \d+% of the walls seen\./.test(await text('#preview-note')), `preview note: ${await text('#preview-note')}`);
 check(await page.evaluate(() => window.sweep.state.preview.runs.length >= 4 && !window.sweep.state.preview.rough), 'the preview has the room’s walls');
 check(workerAsked > 0, 'the preview runs in a worker');
+// and keeps up: a fresh answer about once a second, not the first one held for good
+await page.evaluate(() => { window.firstPreview = window.sweep.state.preview; });
+await until(() => page.evaluate(() => window.sweep.state.preview && window.sweep.state.preview !== window.firstPreview), 4000, 'the preview should be worked out again');
+checks++;
 check(await page.isChecked('#set-preview') && !(await page.isChecked('#set-across')), 'the preview on, Across off, to start with');
 // Across: the living room is 15′ 0″ × 19′ 0″; whichever widths it shows (the simulated person may hide a wall) match.
 await page.check('#set-across');
@@ -271,7 +275,7 @@ await page.click('#share-link');
 await until(() => page.locator('#link-dlg').evaluate(d => d.open), 2000, 'the link dialog should open');
 const planLink = await page.inputValue('#link-url');
 check(planLink.startsWith(`${base}#plan=`) && planLink.length < 600, `a plan link: ${planLink.length} characters`);
-check((await text('#link-what')) === 'This link carries the drawing of Front room: its outline, openings, furniture, name and units.', 'the dialog says what the link carries');
+check((await text('#link-what')) === 'This link carries the drawing of Front room: its outline, doors, windows and openings, the furniture Sweep saw, its name and units. Furniture you placed stays here.', 'the dialog says what the link carries');
 await page.click('#link-copy');
 await toastSays('Link copied.', 'link copied');
 check((await page.evaluate(() => navigator.clipboard.readText())) === planLink, 'the link on the clipboard');
@@ -732,6 +736,19 @@ for (const method of ['usb', 'serial']) {
   check(await p.locator('#floor-list li').count() === 1 && await p.locator('#floor-list svg polygon').count() === 3, 'C: the floor is kept, listed with a drawing of its rooms');
   await p.locator('#floor-list a').click();
   check(await scr() === 'floor' && await p.locator('#floor-rooms li').count() === 3, 'C: and opens again');
+  // review: a 40-character name with no spaces (the most a link keeps) pushed the floor's list and the toast off a phone
+  await p.evaluate(() => {
+    const rec = JSON.parse(localStorage.getItem('sweep.v1.room.liv'));
+    rec.name = 'Livingroomwithfireplaceandbaywindowseats';
+    localStorage.setItem('sweep.v1.room.liv', JSON.stringify(rec));
+    localStorage.setItem('sweep.v1.rooms', JSON.stringify(JSON.parse(localStorage.getItem('sweep.v1.rooms')).map(r => (r.id === 'liv' ? { ...r, name: rec.name } : r))));
+  });
+  await p.reload();
+  check(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'C: a long unbroken name on Rooms fits a phone');
+  await p.locator('#floor-list a').click();
+  await p.locator('#floor-rooms button', { hasText: 'Livingroomwith' }).click();
+  await p.click('#floor-remove');
+  check(/Livingroomwith/.test(await txt('#toast')) && await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'C: and on the floor, toast included');
   check(probs.length === 0, `C: problems ${probs}`);
   await c.close();
 }

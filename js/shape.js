@@ -158,7 +158,9 @@ export async function decodeLink(text) {
   if (!doc || doc.v !== 1 || !Array.isArray(doc.r) || !doc.r.length || doc.r.length > LIMITS.rooms) throw new Error('damaged');
   const rooms = doc.r.map(r => {
     if (!r || typeof r !== 'object') throw new Error('damaged');
-    const name = (typeof r.n === 'string' ? r.n : '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, LIMITS.name) || 'Room';
+    // control characters, and the bidi controls that would turn round the figures written after a name ("‮evil: 9′ 10″"
+    // reads backwards), go
+    const name = (typeof r.n === 'string' ? r.n : '').replace(/[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, LIMITS.name) || 'Room';
     if (!Array.isArray(r.o ?? []) || (r.o ?? []).length > LIMITS.objects) throw new Error('damaged');
     const shape = checkShape({ pts: unpack(r.p, LIMITS.points), kinds: r.k, objects: (r.o ?? []).map(o => unpack(o, LIMITS.objectPoints)) });
     return { name, shape };

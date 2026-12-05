@@ -82,7 +82,7 @@ test('a plan link from the plan screen carries that room’s drawing, and nothin
     await until(() => h.$('link-dlg').open, 2000, 'the link dialog');
     const url = h.$('link-url').value;
     assert.ok(url.startsWith('https://sweep.junkdrawer.works/#plan='), url);
-    assert.equal(h.$('link-what').textContent, 'This link carries the drawing of Living room (sample): its outline, openings, furniture, name and units.');
+    assert.equal(h.$('link-what').textContent, 'This link carries the drawing of Living room (sample): its outline, doors, windows and openings, the furniture Sweep saw, its name and units. Furniture you placed stays here.');
     const doc = await decodeLink(url.split('#plan=')[1]);
     assert.equal(doc.rooms.length, 1);
     assert.equal(doc.rooms[0].name, 'Living room (sample)');

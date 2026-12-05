@@ -60,8 +60,11 @@ test('a name is tidied and kept short; the units default to feet', async () => {
   const shape = { pts: [[0, 0], [3, 0], [3, 3], [0, 3]], kinds: 'wwww', objects: [] };
   const doc = await decodeLink(await encodeLink([{ name: 'Kid’s room\u0007 #2  ' + 'x'.repeat(60), shape }], 'yards'));
   assert.equal(doc.units, 'ft');
-  assert.ok(doc.rooms[0].name.startsWith('Kid’s room  #2'));
+  assert.ok(doc.rooms[0].name.startsWith('Kid’s room #2'));
   assert.ok(doc.rooms[0].name.length <= LIMITS.name);
+  // review: a right-to-left override in a name turned round the size written after it on the From a plan link screen
+  const bidi = await decodeLink(await encodeLink([{ name: '\u202eDen\u202c \u2067x\u2069\u200f', shape }], 'ft'));
+  assert.equal(bidi.rooms[0].name, 'Den x');
 });
 
 test('a link cut short, changed or made up is refused', async () => {
