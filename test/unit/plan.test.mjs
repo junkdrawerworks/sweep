@@ -121,6 +121,19 @@ test('a second look from a lidar turned 1 degree is lined up with the first', as
   }
 });
 
+// The guide tells Mark Sweep lines a second look up for a turn of up to about 3 degrees: that turn sits inside the search,
+// not on its edge, where a best fit is refused.
+test('a second look from a lidar turned 3 degrees either way is lined up with the first', async () => {
+  for (const spec of SAMPLE_ROOMS) for (const deg of [3, -3]) {
+    const looks = await captureLooks(spec, { looks: 2, seconds: 3, seed: 4 });
+    const still = makePlan(looks), moved = makePlan([looks[0], turned(looks[1], deg)]);
+    assert.deepEqual(moved.turns, [0, deg], `${spec.name}, ${deg}°: turns ${moved.turns}`);
+    near(moved.box.w, still.box.w, 0.01, `${spec.name} ${deg}° width`);
+    near(moved.box.h, still.box.h, 0.01, `${spec.name} ${deg}° depth`);
+    assert.equal(moved.runs.length, still.runs.length, `${spec.name} ${deg}°: number of walls`);
+  }
+});
+
 test('looks from a lidar that didn’t turn are left as they are', async () => {
   for (const spec of SAMPLE_ROOMS) for (const seed of [3, 4, 9]) {
     const looks = await captureLooks(spec, { looks: 2, seconds: 3, seed });

@@ -30,8 +30,8 @@ longer and about 3.6 mm wide (4.8 mm at most): two for the adapter board, one fo
 sticks up at least 4 mm (the floor under the nut is 1.4 mm, so that's two full turns).
 
 **Putting it together.** With the lidar upside down on a towel, push the cable's 3-pin and 4-pin plugs into the two
-sockets beside the motor and bend the wires over flat towards the long side the apron will be on. Set the stand on it
-face down: the four feet on the four holes, the plugs in the opening, the wires in the groove that runs to the apron.
+sockets beside the motor and bend the wires over flat towards the long side the apron will be on (set the stand on
+once without the plugs to see which side that is). Set the stand on it face down: the four feet on the four holes, the plugs in the opening, the wires in the groove that runs to the apron.
 Screw it on. Slide the nut into the slot in the round boss with two of its flat sides against the slot's walls, so a
 corner goes in first, and push it home until it's centred over the hole. Turn it over and plug the 7-pin plug and the
 micro-USB cable into the adapter board. Lay the board on the apron, 7-pin end towards the lidar and about 8 mm short
@@ -41,5 +41,5 @@ the slots at the end of the apron.
 **What it's based on.** The feet's positions come from a model of the A1M8 (hidmic/airi-hw's
 `RPLIDAR-A1M8-R1.stl`): four hex standoffs, 5 mm across the flats, at (-41.77, ±20) and (28.23, ±28) mm, which agree
 with Slamtec's datasheet drawing (LD108 v3.0, Fig 5-2). The two sockets' positions are read off that drawing to about
-0.3 mm. Nobody has tried the stand on a real lidar yet; the fit test is there to find out cheaply. Stands printed
+0.3 mm; the opening also takes in the motor's own 2-pin plug beside them (read to about 0.5 mm), which hangs as low. Nobody has tried the stand on a real lidar yet; the fit test is there to find out cheaply. Stands printed
 before 5 Dec 2026 were drawn for the original lidar and won't fit the current one.

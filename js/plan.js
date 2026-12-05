@@ -2,7 +2,7 @@
 //
 //  0. Line the looks up. Every look is from the same spot, but the lidar can turn a little between them (the stand
 //     turning on its one tripod screw, a tug on the cable). Each later look is turned to fit the first, by rotation
-//     only: within 3 degrees either way, in tenths, the turn that best matches the two looks' steady distances
+//     only: within 4 degrees either way, in tenths, the turn that best matches the two looks' steady distances
 //     degree by degree. Where no turn clearly fits best (a round room, or too little that both looks saw), none is.
 //  1. Keep what's really there. Every degree of bearing gets one surface: the farthest one that at least 30% of a
 //     look's revolutions saw. A person who moved between looks, or a dog walking through, falls away; a wall seen in
@@ -41,7 +41,9 @@ const quantile = (a, q) => { const s = [...a].sort((x, y) => x - y); return s[Ma
 
 // 0. Lining the looks up.
 export const ALIGN = {
-  range: 3, // degrees either way
+  // degrees either way. A best fit on the edge of the search is refused, so the search reaches past the 3 degrees the
+  // guide promises: at 3, a turn of 2.9 to 3 degrees landed on the edge and was left unaligned (walls doubled)
+  range: 4,
   step: 0.1, // degrees
   minMatched: 90, // degrees where both looks agree, at the best turn
   minCurve: 0.02, // how sharply the fit must worsen away from the best turn (score per degree squared; see fitTurn)

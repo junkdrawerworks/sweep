@@ -23,7 +23,7 @@ The STLs are written upside down, the way they print: the plate's top face (the 
 build plate, so it comes out flat, and the nut slot's roof is a short bridge. Upside down means turned over (a
 rotation), never mirrored: a mirror image passes every other check but puts the cable opening on the wrong side of the
 feet, and the first export was one. So before writing, each part is turned back over the way a hand would and must
-have a hole under each foot, room for an M3 in each, and nothing under the sockets.
+have a hole under each foot, room for an M3 in each, and nothing under the sockets or the motor's plug beside them.
 """
 import os
 import sys
@@ -46,6 +46,9 @@ SOCKETS = {
              (-26.0, -21.8, -2.45, 7.7)],    # 4-pin, the scanner core
     '2014': [(-10.0, 10.5, 24.0, 30.0)],     # one 7-pin, from the hidmic model
 }[LIDAR]
+# the motor's own 2-pin plug, in its socket beside the 3-pin on the same board edge (Fig 5-2, to about 0.5 mm): it hangs
+# as low as the cable's plugs, so the opening takes it in too
+MOTOR_PLUG = {'2020': [(-26.8, -22.9, -22.7, -14.8)], '2014': []}[LIDAR]
 OPEN_MARGIN = 2.5                  # opening round the sockets, so a plug can be pushed in and eased out
 # the wires leave the plugs downward, turn, and run in a channel in the plate's top face out to the apron
 CHANNEL = {'2020': (-28.5, -19.0), '2014': (-13.0, 13.5)}[LIDAR]   # x0, x1
@@ -93,11 +96,12 @@ def hexagon(af):
 
 
 def opening():
-    """x0, x1, y0, y1 of the opening under the sockets."""
-    x0 = min(s[0] for s in SOCKETS) - OPEN_MARGIN
-    x1 = max(s[1] for s in SOCKETS) + OPEN_MARGIN
-    y0 = min(s[2] for s in SOCKETS) - OPEN_MARGIN
-    y1 = max(s[3] for s in SOCKETS) + OPEN_MARGIN
+    """x0, x1, y0, y1 of the opening under the sockets and the motor's plug."""
+    under = SOCKETS + MOTOR_PLUG
+    x0 = min(s[0] for s in under) - OPEN_MARGIN
+    x1 = max(s[1] for s in under) + OPEN_MARGIN
+    y0 = min(s[2] for s in under) - OPEN_MARGIN
+    y1 = max(s[3] for s in under) + OPEN_MARGIN
     return x0, x1, y0, y1
 
 
@@ -174,10 +178,10 @@ def fit_problems(printed):
         ring = [(x + 1.4 * np.cos(t), y + 1.4 * np.sin(t)) for t in np.linspace(0, 2 * np.pi, 12, endpoint=False)]
         if any(solid_at(used, px, py, z) for px, py in ring):
             problems.append(f'an M3 would not pass the hole at ({x:g}, {y:g})')
-    for i, (x0, x1, y0, y1) in enumerate(SOCKETS, 1):
+    for i, (x0, x1, y0, y1) in enumerate(SOCKETS + MOTOR_PLUG, 1):
         under = [(x, y) for x in np.linspace(x0 + 0.3, x1 - 0.3, 4) for y in np.linspace(y0 + 0.3, y1 - 0.3, 6)]
         if any(solid_at(used, x, y, zz) for x, y in under for zz in (z, -2.4)):
-            problems.append(f'plastic under socket {i} (a mirror image?)')
+            problems.append(f'plastic under {"socket " + str(i) if i <= len(SOCKETS) else "the motor plug"} (a mirror image?)')
     return problems
 
 
