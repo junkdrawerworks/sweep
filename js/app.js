@@ -1,14 +1,20 @@
 // Sweep: connect a lidar, look at a room, get a measured floor plan.
 
 import { Lidar, healthCode } from './lidar.js';
-import { SerialTransport, Cp210xTransport, SimTransport, pickMethod, isAndroid, supports } from './transports.js';
+import { SerialTransport, Cp210xTransport, SimTransport, pickMethod, isAndroid, isAdapter, supports } from './transports.js';
 import { Revolutions, makeLook, encodeLook, decodeLook } from './capture.js';
 import { makePlan, SETTINGS as PLAN } from './plan.js';
 import { SimLidar, SAMPLE_ROOMS, simulateLooks } from './sim.js';
 import { planSvg, drawRadar, SCREEN } from './render.js';
 import { fmtLength, fmtArea, fmtSize, parseLength } from './units.js';
-import { loadSettings, saveSettings, listRooms, loadRoom, saveRoom, saveIndex, deleteRoom, newId } from './store.js';
-import { imageBlob, drawingSvg, dxf, backup, readBackup, fileName, download } from './export.js';
+import { loadSettings, saveSettings, listRooms, loadRoom, saveRoom, saveIndex, deleteRoom, newId, readHouse } from './store.js';
+import { imageBlob, drawingSvg, dxf, backup, backupFile, readBackup, fileName, download } from './export.js';
+import { makeCues } from './cues.js';
+import { across as acrossOf } from './across.js';
+import { previewLook, previewOf } from './preview.js';
+import { materials, materialsRows, materialsText, CEILING, WASTE } from './materials.js';
+import { shapeOf, planFromShape, checkShape, encodeLink, decodeLink, canLink } from './shape.js';
+import { layoutSheet, sheetSvg, sheetPdf, PAPER } from './sheet.js';
 
 const $ = id => document.getElementById(id);
 const settings = loadSettings();
@@ -31,6 +37,10 @@ const state = {
   highlight: -1,
   sample: 0,
   discardArmed: 0,
+  recent: [], // the last few revolutions, for the preview and Across
+  preview: null, // the outline Sweep would draw from them (js/preview.js)
+  held: null, // Across figures held with Hold
+  linked: null, // rooms from a plan link on the From a link screen: { units, rooms: [{ name, shape, plan }] }
 };
 
 // ---------- small helpers ----------
@@ -49,7 +59,18 @@ function show(id) {
   document.body.dataset.screen = id;
   window.scrollTo(0, 0);
   if (id === 'home') renderHome();
-  if (id === 'scan') sizeRadar();
+  if (id === 'scan') {
+    sizeRadar();
+    if (state.lidar) setCaptureButton(state.capture ? 'Cancel' : captureLabel());
+    $('set-preview').checked = !!settings.preview;
+    $('set-across').checked = !!settings.across;
+    renderPreviewNote();
+    renderAcross();
+  }
+  if (id === 'sheet') renderSheet();
+  else { const st = document.getElementById('print-page'); if (st) st.textContent = ''; } // other screens print as they are
+  if (id === 'shared') renderShared();
+  if (id !== 'shared' && state.linked) { state.linked = null; forgetHash(); }
 }
 
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -63,6 +84,29 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { 
 const units = () => settings.units;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const store = () => { saveSettings(settings); };
+const SITE = 'https://sweep.junkdrawer.works/';
+const stamp = d => new Date(d).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
+
+// A saved room's plan: from what the lidar saw, or, for a room saved from a plan link, from its drawing alone.
+function planOf(rec) {
+  if (rec.shape) return planFromShape(checkShape(rec.shape));
+  return makePlan(rec.looks.map(decodeLook), { correction: settings.correction, straighten: rec.straighten !== false });
+}
+
+// Can this browser share files of this kind (Android's share sheet, Windows' Share)?
+function canShareFile(type, name) {
+  try { return !single && !!navigator.share && !!navigator.canShare?.({ files: [new File(['x'], name, { type })] }); } catch { return false; }
+}
+
+// Something to copy: the clipboard where the browser allows it.
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
+
+// ---------- hands-off: a tone and a buzz ----------
+
+const cues = makeCues();
+const cue = kind => { if (settings.cues) cues.play(kind); };
 
 // ---------- home ----------
 
@@ -113,6 +157,44 @@ function renderHome() {
   // The rooms' own floor areas, measured to the inside faces of their walls: not a house's square footage, which is
   // measured to the outside walls and takes in the halls, stairs and walls themselves.
   $('rooms-total').textContent = `${plural(rooms.length, 'room', 'rooms')}, ${fmtArea(total, units())} of floor inside the walls`;
+  $('rooms-tools').hidden = !rooms.length;
+  $('link-all').hidden = !canLink();
+  renderHouse(rooms);
+}
+
+// ---------- the house list: the rooms to measure, in order ----------
+
+const key = name => String(name).trim().toLowerCase();
+const doneNames = (rooms = listRooms()) => new Set(rooms.map(r => key(r.name)));
+// The next room on the list that hasn't been saved yet.
+function nextName(rooms) {
+  const done = doneNames(rooms);
+  return (settings.house || []).find(n => !done.has(key(n))) || null;
+}
+
+function renderHouse(rooms) {
+  const house = settings.house || [];
+  const done = doneNames(rooms);
+  const list = $('house-list');
+  list.innerHTML = '';
+  for (const name of house) {
+    const li = document.createElement('li');
+    const ok = done.has(key(name));
+    li.className = ok ? 'done' : '';
+    li.textContent = name;
+    if (ok) li.setAttribute('aria-label', `${name}, measured`);
+    list.append(li);
+  }
+  const left = house.filter(n => !done.has(key(n)));
+  $('house-sum').textContent = !house.length
+    ? 'List the rooms you’re going to measure. Each capture takes the next name, and saving it ticks it off.'
+    : left.length ? `${house.length - left.length} of ${house.length} measured. Next: ${left[0]}.` : `All ${house.length} measured.`;
+  $('house-edit').textContent = house.length ? 'Edit the list' : 'Make a list';
+}
+
+function openHouse() {
+  $('house-text').value = (settings.house || []).join('\n');
+  $('house-dlg').showModal();
 }
 
 let heroPlan = null;
@@ -158,6 +240,29 @@ async function connect() {
     return;
   }
   await start(t, false);
+}
+
+// Plug and go: Chrome tells the page when an adapter it was allowed to use before is plugged in, and Sweep connects
+// to it with no tap and no picker. Only a page on screen does (a Sweep in a hidden tab leaves the adapter alone), and
+// only from Rooms or a sample room's live view, so it never takes you away from a plan you haven't saved.
+async function plugged(make) {
+  if (single || connecting || (state.lidar && !state.demo) || document.visibilityState === 'hidden') return;
+  const at = document.body.dataset.screen;
+  if (at !== 'home' && !(at === 'scan' && state.demo)) { toast('The lidar is plugged in. Go back to Rooms to connect it.', 5000); return; }
+  await start(make(), false);
+  if (state.lidar && !state.demo) toast('Connected to the lidar you plugged in.');
+}
+
+function watchPlugs() {
+  if (single) return;
+  navigator.serial?.addEventListener?.('connect', e => {
+    const port = e.target, info = port?.getInfo?.() || {};
+    if (pickMethod(settings.method) === 'serial' && isAdapter(info.usbVendorId, info.usbProductId)) plugged(() => new SerialTransport(port));
+  });
+  navigator.usb?.addEventListener?.('connect', e => {
+    const d = e.device;
+    if (pickMethod(settings.method) === 'usb' && d && isAdapter(d.vendorId, d.productId)) plugged(() => new Cp210xTransport(d));
+  });
 }
 
 function startDemo() {
@@ -215,6 +320,9 @@ async function openLidar(transport, demo, sampleName) {
   state.lidar = lidar;
   state.session = null;
   state.live = [];
+  state.recent = [];
+  state.preview = null;
+  state.held = null;
   state.revs = new Revolutions(onRevolution);
   lidar.onNodes = nodes => state.revs.push(nodes);
   lidar.onClose = () => {
@@ -234,6 +342,7 @@ async function openLidar(transport, demo, sampleName) {
     toast(explain(err), 7000);
   }
   $('capture').disabled = false;
+  setCaptureButton(captureLabel());
   loop();
 }
 
@@ -249,6 +358,8 @@ async function stopLidar(quiet) {
 function onRevolution(rev) {
   state.live.push(rev);
   if (state.live.length > 5) state.live.shift();
+  state.recent.push(rev);
+  if (state.recent.length > 6) state.recent.shift();
   const c = state.capture;
   if (c && c.phase === 'look') { c.revs.push(rev); c.lastRev = Date.now(); }
 }
@@ -262,10 +373,80 @@ function spinRate() {
   return r.hz;
 }
 
+// ---------- the live preview and Across ----------
+
+// The preview is worked out in a worker where there is one (not in the one-file copy, which has no worker file), or
+// on the page itself, about once a second, from the last six turns. It pauses during a capture.
+let worker = null, workerFailed = single, asked = 0, waiting = false;
+function askPreview() {
+  if (waiting || state.capture || !state.lidar || (!settings.preview && !settings.across) || state.recent.length < 4) return;
+  if (document.body.dataset.screen !== 'scan') return;
+  const lidar = state.lidar;
+  const look = previewLook(state.recent);
+  const opts = { correction: settings.correction, straighten: settings.straighten };
+  const id = ++asked;
+  const take = p => {
+    waiting = false;
+    if (id !== asked || state.lidar !== lidar || state.capture) return;
+    state.preview = p;
+    renderPreviewNote();
+  };
+  waiting = true;
+  if (!workerFailed && typeof Worker === 'function') {
+    try {
+      if (!worker) {
+        worker = new Worker('js/preview-worker.js', { type: 'module' });
+        worker.onmessage = e => { if (e.data.preview) take(e.data.preview); else waiting = false; };
+        worker.onerror = () => { workerFailed = true; worker = null; waiting = false; };
+      }
+      worker.postMessage({ id, look, opts });
+      return;
+    } catch { workerFailed = true; worker = null; }
+  }
+  setTimeout(() => { try { take(previewOf(look, opts)); } catch { waiting = false; } }, 0);
+}
+
+function clearPreview() {
+  state.preview = null;
+  asked++;
+  waiting = false;
+  renderPreviewNote();
+}
+
+function renderPreviewNote() {
+  const el = $('preview-note');
+  const p = state.preview;
+  el.hidden = !settings.preview || !p || !!state.capture;
+  if (el.hidden) return;
+  if (p.rough) { el.textContent = 'Outline preview: not enough straight walls in view yet.'; return; }
+  const bits = [`Outline preview: ${Math.round(p.seenShare * 100)}% of the walls seen.`];
+  if (p.blocked >= 8) bits.push(`Something close blocks ${p.blocked}° of the view.`);
+  else if (p.guessed >= 0.6) bits.push('The dashed stretch is a guess: a corner is hidden from here.');
+  el.textContent = bits.join(' ');
+}
+
+const acrossNow = () => (state.preview ? acrossOf(state.preview) : null);
+
+function renderAcross() {
+  const box = $('across');
+  box.hidden = !settings.across;
+  if (box.hidden) return;
+  const a = state.held || acrossNow();
+  const put = (id, w) => { $(id).textContent = w && w.d ? fmtLength(w.d, units()) : '–'; };
+  put('ac-front', a?.front); put('ac-back', a?.back); put('ac-left', a?.left); put('ac-right', a?.right);
+  put('ac-fb', a?.frontBack); put('ac-lr', a?.leftRight);
+  $('ac-hold').textContent = state.held ? 'Back to live' : 'Hold';
+  $('ac-hold').disabled = !state.held && !a;
+  const corr = Math.abs(settings.correction - 1) >= 0.0005 ? ` With the distance correction (${correctionText()}).` : '';
+  $('ac-note').textContent = state.held
+    ? `Held.${corr}`
+    : `To each wall square on, from the lidar’s centre. A dash: that wall is hidden, guessed or not parallel.${corr}`;
+}
+
 let raf = 0;
 function loop() {
   cancelAnimationFrame(raf);
-  let lastText = 0;
+  let lastText = 0, lastPreview = 0;
   const frame = now => {
     if (!state.lidar) return;
     if (document.body.dataset.screen === 'scan') {
@@ -276,8 +457,10 @@ function loop() {
         const target = Math.max(2, Math.min(12, (d[Math.floor(d.length * 0.92)] || 4) * 1.12));
         state.range += (target - state.range) * 0.08;
       }
+      const fig = settings.across && !state.capture ? (state.held || acrossNow()) : null;
       drawRadar(c.getContext('2d'), c.width, c.height, {
         revs: state.live, angle: spinRate() > 0 ? state.revs.angle : NaN, range: state.range, units: units(), colors: radarColors(),
+        preview: settings.preview && !state.capture ? state.preview : null, across: fig,
       });
       if (now - lastText > 400) {
         lastText = now;
@@ -285,7 +468,9 @@ function loop() {
         $('spin').textContent = hz ? hz.toFixed(1) : 'Stopped';
         $('sps').textContent = hz ? Math.round(state.revs.sps).toLocaleString('en-US') : '–';
         $('health').textContent = state.lidar.health ? state.lidar.health.text : '–';
+        renderAcross();
       }
+      if (now - lastPreview > 1000) { lastPreview = now; askPreview(); }
     }
     raf = requestAnimationFrame(frame);
   };
@@ -323,7 +508,17 @@ function renderDevice() {
 
 // ---------- capturing ----------
 
-function setCaptureButton(text) { $('capture').textContent = text; }
+// The capture button names the next room on the house list, for a real lidar.
+function captureLabel() {
+  const next = !state.demo && state.lidar ? nextName() : null;
+  return next ? `Capture ${next}` : 'Capture';
+}
+function setCaptureButton(text) {
+  $('capture').textContent = text;
+  // a long delay to leave the room, offered beside Capture unless the countdown already is that long
+  $('capture-late').hidden = !!state.capture || settings.countdown >= LATE;
+}
+const LATE = 10; // seconds: Start after 10 s
 
 function cancelCapture() {
   const c = state.capture;
@@ -332,35 +527,44 @@ function cancelCapture() {
   clearTimeout(c.stall);
   state.capture = null;
   $('countdown').hidden = true;
-  setCaptureButton('Capture');
+  setCaptureButton(captureLabel());
 }
 
-async function capture(second = false) {
+// A capture that went wrong: said on screen, and with a low tone and a long buzz for someone out of the room.
+function failCapture(text) {
+  cancelCapture();
+  cue('fail');
+  toast(text, 7000);
+}
+
+async function capture(second = false, delay = settings.countdown) {
   if (state.capture) { cancelCapture(); toast('Capture cancelled.'); return; }
   if (!state.lidar) return;
+  if (settings.cues) cues.prime(); // this tap is what lets the page make a sound once the countdown is over
+  clearPreview();
   if (!state.lidar.motorOn) await setMotor(true);
   if (!state.lidar.scanning) { try { await state.lidar.startScan(); } catch (err) { toast(explain(err), 6000); return; } }
   const c = { phase: 'countdown', revs: [], second };
   state.capture = c;
   setCaptureButton('Cancel');
   const overlay = $('countdown');
-  let n = settings.countdown;
+  let n = delay;
   const look = () => {
     c.phase = 'look';
     c.revs = [];
     c.started = Date.now();
     $('count-text').textContent = 'Looking. Stay below the beam.';
+    cue('start');
     clearTimeout(c.stall);
     c.stall = setTimeout(() => {
-      if (state.capture === c && !c.revs.length) { cancelCapture(); toast('The lidar isn’t sending a scan. Is it spinning? Try Restart the lidar.', 7000); }
+      if (state.capture === c && !c.revs.length) failCapture('The lidar isn’t sending a scan. Is it spinning? Try Restart the lidar.');
     }, 3000);
     c.timer = setInterval(() => {
       const t = (Date.now() - c.started) / 1000;
       $('count-num').textContent = `${Math.min(t, settings.seconds).toFixed(1)}`;
       // turns came, then stopped: the motor stalled, the lidar went into protection stop, or a plug came loose
       if (c.revs.length && Date.now() - c.lastRev > 1500) {
-        cancelCapture();
-        toast('The lidar stopped sending its scan part-way through the look. Is it still spinning? Try Restart the lidar.', 7000);
+        failCapture('The lidar stopped sending its scan part-way through the look. Is it still spinning? Try Restart the lidar.');
         return;
       }
       if (t >= settings.seconds && c.revs.length >= 5) finishLook(c);
@@ -369,7 +573,9 @@ async function capture(second = false) {
   overlay.hidden = false;
   if (n > 0) {
     $('count-num').textContent = String(n);
-    $('count-text').textContent = second ? 'Move to the other side of the lidar, below the beam' : 'Get below the beam, or step out of the room';
+    $('count-text').textContent = second ? 'Move to the other side of the lidar, below the beam'
+      : n >= LATE ? (settings.cues ? 'Step out of the room. A tone sounds when the look starts, and again when it’s done.' : 'Step out of the room until the plan is on screen.')
+      : 'Get below the beam, or step out of the room';
     c.timer = setInterval(() => {
       n--;
       if (n > 0) $('count-num').textContent = String(n);
@@ -383,12 +589,13 @@ function finishLook(c) {
   clearTimeout(c.stall);
   state.capture = null;
   $('countdown').hidden = true;
-  setCaptureButton('Capture');
+  setCaptureButton(captureLabel());
   const look = makeLook(c.revs, { hz: spinRate() });
   // Nothing between 15 cm and 12 m (the lidar covered or boxed, a hand round it, nothing in reach): no room to draw.
   let inRange = 0;
   for (const d of look.q2) if (d / 4000 >= PLAN.minRange && d / 4000 <= PLAN.maxRange) inRange++;
-  if (inRange < 50) { toast('The lidar got nothing back between 15 cm and 12 m. Is something covering it?', 7000); return; }
+  if (inRange < 50) { cue('fail'); toast('The lidar got nothing back between 15 cm and 12 m. Is something covering it?', 7000); return; }
+  cue('end');
   state.lidar?.t.hint?.('captured');
   if (c.second && canSecondLook()) {
     state.room.looks.push(look);
@@ -396,8 +603,10 @@ function finishLook(c) {
     if (state.saved) persist();
   } else {
     const n = listRooms().length + 1;
+    // a sample room keeps its own name, so it never ticks a real room off the house list
+    const name = state.sampleName ? `${state.sampleName} (sample)` : nextName() || `Room ${n}`;
     state.room = {
-      id: null, name: state.sampleName ? `${state.sampleName} (sample)` : `Room ${n}`, created: Date.now(),
+      id: null, name, created: Date.now(),
       looks: [look], straighten: settings.straighten, device: { ...state.lidar?.info },
     };
     state.saved = false;
@@ -413,7 +622,7 @@ function finishLook(c) {
 
 function computePlan() {
   const r = state.room;
-  state.plan = makePlan(r.looks, { correction: settings.correction, straighten: r.straighten !== false });
+  state.plan = r.shape ? planFromShape(r.shape) : makePlan(r.looks, { correction: settings.correction, straighten: r.straighten !== false });
   state.highlight = -1;
 }
 
@@ -446,8 +655,10 @@ function renderPlan() {
   $('size').textContent = fmtSize(p.box.w, p.box.h, units());
   $('area').textContent = fmtArea(p.area, units());
   const turns = r.looks.reduce((s, l) => s + l.revs, 0);
-  $('looks').textContent = `${plural(r.looks.length, 'look', 'looks')}, ${plural(turns, 'turn', 'turns')} of the lidar. Perimeter ${fmtLength(p.perimeter, units())}; ${Math.round(p.seenShare * 100)}% of it seen, the rest inferred.`;
-  const notes = noticeText(p, r.looks.length);
+  $('looks').textContent = r.shape
+    ? `From a plan link: the drawing only, so it can’t be re-planned or checked against a tape. Perimeter ${fmtLength(p.perimeter, units())}.`
+    : `${plural(r.looks.length, 'look', 'looks')}, ${plural(turns, 'turn', 'turns')} of the lidar. Perimeter ${fmtLength(p.perimeter, units())}; ${Math.round(p.seenShare * 100)}% of it seen, the rest inferred.`;
+  const notes = r.shape ? [] : noticeText(p, r.looks.length);
   $('notice').hidden = !notes.length;
   $('notice').innerHTML = notes.map(t => `<p>${t}</p>`).join('');
   const box = $('plan-svg');
@@ -470,7 +681,9 @@ function renderPlan() {
     b.addEventListener('click', () => {
       state.highlight = state.highlight === i ? -1 : i;
       renderPlan();
-      if (state.highlight === i) openCalibrate(i);
+      if (state.highlight !== i) return;
+      if (state.room.shape) toast('This room came from a plan link: Sweep has its drawing, not what the lidar saw, so it can’t check a wall against a tape.', 6000);
+      else openCalibrate(i);
     });
     li.append(b);
     walls.append(li);
@@ -491,11 +704,38 @@ function renderPlan() {
   $('second').textContent = r.looks.length > 1 ? 'Another look' : 'Second look';
   $('save').textContent = state.saved ? 'Saved' : 'Save room';
   $('save').disabled = state.saved;
+  // after saving a room just captured, straight on to the next one
+  $('next-room').hidden = !(state.saved && state.lidar && state.session === state.room);
   $('delete').hidden = !state.saved;
   $('show-points').checked = !!settings.points;
   $('straighten').checked = r.straighten !== false;
+  $('points-toggle').hidden = $('straighten-toggle').hidden = !!r.shape;
   $('share').hidden = single || !(navigator.canShare && navigator.share);
+  $('share-link').hidden = !canLink();
   $('export-sec').hidden = single;
+  renderMaterials();
+}
+
+// ---------- materials ----------
+
+const roomCeiling = () => state.room?.ceiling || settings.ceiling || CEILING[units()];
+
+function renderMaterials() {
+  const p = state.plan, r = state.room;
+  if (!p || !r) return;
+  const m = materials(p, { ceiling: roomCeiling(), waste: settings.waste });
+  const dl = $('materials');
+  dl.innerHTML = '';
+  for (const [k, v, note] of materialsRows(m, units())) {
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd');
+    dd.innerHTML = '<span class="len"></span> <span class="sub"></span>';
+    dd.querySelector('.len').textContent = v;
+    dd.querySelector('.sub').textContent = note;
+    dl.append(dt, dd);
+  }
+  if (document.activeElement !== $('mat-ceiling')) $('mat-ceiling').value = fmtLength(roomCeiling(), units());
+  $('mat-waste').value = String(Math.round(settings.waste * 100));
 }
 
 function summaryOf(plan) {
@@ -507,7 +747,10 @@ function persist() {
   const r = state.room;
   if (!r.id) r.id = newId();
   r.updated = Date.now();
-  const record = { id: r.id, name: r.name, created: r.created, updated: r.updated, straighten: r.straighten !== false, device: r.device, looks: r.looks.map(encodeLook) };
+  const record = r.shape
+    ? { id: r.id, name: r.name, created: r.created, updated: r.updated, shape: r.shape, from: 'link' }
+    : { id: r.id, name: r.name, created: r.created, updated: r.updated, straighten: r.straighten !== false, device: r.device, looks: r.looks.map(encodeLook) };
+  if (r.ceiling) record.ceiling = r.ceiling;
   try {
     saveRoom(record, summaryOf(state.plan));
     state.saved = true;
@@ -522,7 +765,7 @@ function openRoom(id) {
   const rec = loadRoom(id);
   if (!rec) { toast('That room is missing.'); return; }
   try {
-    state.room = { ...rec, looks: rec.looks.map(decodeLook) };
+    state.room = rec.shape ? { ...rec, shape: checkShape(rec.shape), looks: [] } : { ...rec, looks: rec.looks.map(decodeLook) };
   } catch {
     toast('That room’s data is damaged.');
     return;
@@ -593,8 +836,8 @@ function correctionChanged() {
   const rows = listRooms();
   for (const row of rows) {
     const rec = loadRoom(row.id);
-    if (!rec) continue;
-    try { Object.assign(row, summaryOf(makePlan(rec.looks.map(decodeLook), { correction: settings.correction, straighten: rec.straighten !== false }))); } catch { /* damaged: its old figures stay */ }
+    if (!rec || rec.shape) continue; // a room from a plan link keeps the figures it came with
+    try { Object.assign(row, summaryOf(planOf(rec))); } catch { /* damaged: its old figures stay */ }
   }
   try { saveIndex(rows); } catch { /* storage full: the old figures stay */ }
 }
@@ -675,8 +918,21 @@ $('second').addEventListener('click', () => {
   capture(true);
 });
 $('save').addEventListener('click', () => {
-  if (persist()) { renderPlan(); toast(`Saved ${state.room.name}.`); }
+  if (!persist()) return;
+  renderPlan();
+  const house = settings.house || [];
+  const next = nextName();
+  if (!house.length || state.room.shape || state.demo) toast(`Saved ${state.room.name}.`);
+  else toast(next ? `Saved ${state.room.name}. Next on the list: ${next}.` : `Saved ${state.room.name}. That’s every room on the list.`, 4500);
 });
+// Next room: back to the live view, ready to capture the next one (in a sample, the next sample room).
+$('next-room').addEventListener('click', () => {
+  if (!state.lidar) return;
+  if (state.demo) { startDemo(); return; }
+  state.session = null;
+  show('scan');
+});
+$('capture-late').addEventListener('click', () => capture(false, LATE));
 $('room-name').addEventListener('change', () => {
   const v = $('room-name').value.trim();
   if (!state.room) return;
@@ -685,6 +941,21 @@ $('room-name').addEventListener('change', () => {
   if (state.saved) persist();
 });
 $('show-points').addEventListener('change', e => { settings.points = e.target.checked; store(); renderPlan(); });
+$('mat-ceiling').addEventListener('change', () => {
+  const v = parseLength($('mat-ceiling').value, units());
+  if (!v || v < 1.5 || v > 8) { toast('Type a ceiling height like 8\' or 2.4 m.'); $('mat-ceiling').value = fmtLength(roomCeiling(), units()); return; }
+  settings.ceiling = v; // the next room starts from this height too
+  store();
+  if (state.room) { state.room.ceiling = v; if (state.saved) persist(); }
+  renderMaterials();
+});
+$('mat-waste').addEventListener('change', e => { settings.waste = +e.target.value / 100; store(); renderMaterials(); });
+$('mat-copy').addEventListener('click', async () => {
+  const p = state.plan, r = state.room;
+  if (!p || !r) return;
+  const text = materialsText(r.name, materials(p, { ceiling: roomCeiling(), waste: settings.waste }), units());
+  toast(await copyText(text) ? 'Materials copied.' : 'Couldn’t copy here. Select the figures and copy them.');
+});
 $('straighten').addEventListener('change', e => {
   if (!state.room) return;
   state.room.straighten = e.target.checked;
@@ -730,6 +1001,200 @@ for (const b of document.querySelectorAll('[data-export]')) {
   });
 }
 
+// ---------- plan links ----------
+
+// A link carrying rooms' drawings in its fragment (#plan=…), which never leaves the browser that opens it.
+async function linkFor(rooms) {
+  const base = single || !/^https?:$/.test(location.protocol) ? SITE : location.origin + location.pathname;
+  return `${base}#plan=${await encodeLink(rooms, units())}`;
+}
+
+async function showLink(rooms, what) {
+  let url;
+  try { url = await linkFor(rooms); } catch { toast('Couldn’t make a link here.'); return; }
+  $('link-what').textContent = what;
+  $('link-url').value = url;
+  $('link-share').hidden = !navigator.share || single;
+  $('link-dlg').showModal();
+}
+
+$('share-link').addEventListener('click', () => {
+  const r = state.room, p = state.plan;
+  if (!r || !p) return;
+  showLink([{ name: r.name, shape: shapeOf(p) }], `This link carries the drawing of ${r.name}: its outline, openings, furniture, name and units.`);
+});
+$('link-all').addEventListener('click', () => {
+  const rooms = [];
+  for (const row of listRooms()) {
+    const rec = loadRoom(row.id);
+    if (!rec) continue;
+    try { rooms.push({ name: rec.name, shape: shapeOf(planOf(rec)) }); } catch { /* damaged: left out */ }
+  }
+  if (!rooms.length) return;
+  showLink(rooms, `This link carries the drawings of ${plural(rooms.length, 'room', 'rooms')}: outlines, openings, furniture, names and units.`);
+});
+$('link-copy').addEventListener('click', async () => {
+  if (await copyText($('link-url').value)) toast('Link copied.');
+  else { $('link-url').select(); toast('Couldn’t copy here. The link is selected: copy it from there.'); }
+});
+$('link-share').addEventListener('click', async () => {
+  try { await navigator.share({ title: 'Sweep plan', url: $('link-url').value }); } catch (err) { if (err?.name !== 'AbortError') toast('Couldn’t share from here. Copy the link instead.'); }
+});
+
+// Opening a link: the rooms in it, read-only, with Save to my rooms.
+async function openLinkFromHash() {
+  const m = /^#plan=(.+)$/.exec(location.hash || '');
+  if (!m) return false;
+  let doc;
+  try { doc = await decodeLink(m[1]); } catch (err) {
+    forgetHash();
+    toast(err.message === 'unsupported' ? 'This browser can’t open plan links. Try Chrome or Edge.' : 'That plan link is damaged or cut short. Ask for it again.', 7000);
+    return false;
+  }
+  state.linked = { units: doc.units, rooms: doc.rooms.map(r => ({ ...r, plan: planFromShape(r.shape) })) };
+  show('shared');
+  return true;
+}
+
+function forgetHash() {
+  try { if (/^#plan=/.test(location.hash)) globalThis.history?.replaceState?.(null, '', location.pathname + location.search); } catch { /* fine */ }
+}
+
+// Rooms from a link already saved here (same name, same size to the centimetre; a link rounds to the millimetre):
+// saving the link twice doesn't make two of each.
+function alreadySaved(r, rows) {
+  return rows.some(row => key(row.name) === key(r.name) && Math.abs(row.area - r.plan.area) < 0.05 &&
+    Math.abs(row.w - r.plan.box.w) < 0.01 && Math.abs(row.h - r.plan.box.h) < 0.01);
+}
+
+function renderShared() {
+  const L = state.linked;
+  if (!L) return;
+  const u = L.units;
+  const total = L.rooms.reduce((s, r) => s + r.plan.area, 0);
+  $('shared-sum').textContent = L.rooms.length === 1
+    ? `${L.rooms[0].name}: ${fmtSize(L.rooms[0].plan.box.w, L.rooms[0].plan.box.h, u)}, ${fmtArea(L.rooms[0].plan.area, u)}.`
+    : `${plural(L.rooms.length, 'room', 'rooms')}, ${fmtArea(total, u)} of floor inside the walls.`;
+  const list = $('shared-list');
+  list.innerHTML = '';
+  for (const r of L.rooms) {
+    const card = document.createElement('article');
+    card.className = 'shared-card';
+    card.innerHTML = '<h3></h3><p class="room-meta"></p><div class="plan-wrap"><div class="plan-svg"></div></div>';
+    card.querySelector('h3').textContent = r.name;
+    card.querySelector('.room-meta').textContent = `${fmtSize(r.plan.box.w, r.plan.box.h, u)}, ${fmtArea(r.plan.area, u)}`;
+    const w = Math.max(280, Math.min(560, Math.round(list.clientWidth || 360)));
+    card.querySelector('.plan-svg').innerHTML = planSvg(r.plan, { width: w, height: w, units: u });
+    list.append(card);
+  }
+  const rows = listRooms();
+  const fresh = L.rooms.filter(r => !alreadySaved(r, rows));
+  $('shared-save').disabled = !fresh.length;
+  $('shared-save').textContent = fresh.length ? 'Save to my rooms' : 'Already in your rooms';
+}
+
+$('shared-save').addEventListener('click', () => {
+  const L = state.linked;
+  if (!L) return;
+  const rows = listRooms();
+  let n = 0, same = 0;
+  for (const r of L.rooms) {
+    if (alreadySaved(r, rows)) { same++; continue; }
+    const now = Date.now();
+    try { saveRoom({ id: newId(), name: r.name, created: now, updated: now, shape: r.shape, from: 'link' }, summaryOf(r.plan)); n++; } catch (err) {
+      toast(err.message === 'full' ? 'This browser’s storage is full. Back up your rooms in Settings, then delete some.' : 'Couldn’t save the rooms.', 7000);
+      break;
+    }
+  }
+  if (!n && !same) return;
+  forgetHash();
+  state.linked = null;
+  show('home');
+  toast([n ? `Saved ${plural(n, 'room', 'rooms')} to Rooms.` : '', same ? (same === 1 ? 'One was already there.' : `${same} were already there.`) : ''].filter(Boolean).join(' '));
+});
+
+addEventListener('hashchange', () => { if (/^#plan=/.test(location.hash)) openLinkFromHash(); });
+
+// ---------- the sheet: every room at one scale on one page ----------
+
+const plans = new Map(); // room id -> { at, plan }, so the sheet doesn't plan every room again on each change
+function sheetRooms() {
+  const out = [];
+  for (const row of listRooms()) {
+    if (state.sheetOff?.has(row.id)) continue;
+    const rec = loadRoom(row.id);
+    if (!rec) continue;
+    const at = `${rec.updated}:${settings.correction}`;
+    let c = plans.get(row.id);
+    if (!c || c.at !== at) {
+      try { c = { at, plan: planOf(rec) }; } catch { continue; }
+      plans.set(row.id, c);
+    }
+    out.push({ name: rec.name, plan: c.plan, ceiling: rec.ceiling || settings.ceiling || CEILING[units()] });
+  }
+  return out;
+}
+const paper = () => settings.paper || (units() === 'm' ? 'a4' : 'letter');
+
+let sheetLayout = null;
+function renderSheet() {
+  const rows = listRooms();
+  const pick = $('sheet-rooms');
+  pick.innerHTML = '';
+  for (const row of rows) {
+    const label = document.createElement('label');
+    label.className = 'chip';
+    label.innerHTML = '<input type="checkbox"> <span></span>';
+    const box = label.querySelector('input');
+    box.checked = !state.sheetOff?.has(row.id);
+    box.addEventListener('change', () => {
+      state.sheetOff ||= new Set();
+      if (box.checked) state.sheetOff.delete(row.id); else state.sheetOff.add(row.id);
+      renderSheet();
+    });
+    label.querySelector('span').textContent = row.name;
+    pick.append(label);
+  }
+  for (const r of document.querySelectorAll('input[name="paper"]')) r.checked = r.value === paper();
+  if (document.activeElement !== $('sheet-title')) $('sheet-title').value = settings.sheetTitle || 'Floor plan';
+  $('sheet-materials').checked = !!settings.sheetMaterials;
+  const rooms = sheetRooms();
+  const page = $('sheet-page');
+  if (!rooms.length) { sheetLayout = null; page.innerHTML = '<p class="empty">Pick at least one room.</p>'; }
+  else {
+    sheetLayout = layoutSheet(rooms, {
+      paper: paper(), units: units(), title: settings.sheetTitle || 'Floor plan', date: `Made with Sweep, ${stamp(Date.now())}`,
+      withMaterials: !!settings.sheetMaterials, waste: settings.waste,
+    });
+    page.innerHTML = sheetSvg(sheetLayout);
+    page.style.aspectRatio = `${sheetLayout.width} / ${sheetLayout.height}`;
+  }
+  $('sheet-scale').textContent = (sheetLayout ? `${plural(rooms.length, 'room', 'rooms')} at ${sheetLayout.scale.text} on ${sheetLayout.paper.name}.` : '') +
+    (single ? ' To print it or save a PDF, open Sweep at sweep.junkdrawer.works.' : '');
+  for (const id of ['sheet-print', 'sheet-pdf', 'sheet-share']) $(id).disabled = !sheetLayout;
+  $('sheet-print').hidden = $('sheet-pdf').hidden = single; // a framed copy can't print or download
+  $('sheet-share').hidden = !canShareFile('application/pdf', 'sheet.pdf');
+  // the printer gets the page at its real size, so the scale holds
+  let style = document.getElementById('print-page');
+  if (!style && document.head) { style = document.createElement('style'); style.id = 'print-page'; document.head.append(style); }
+  if (style) style.textContent = `@page { size: ${PAPER[paper()].css}; margin: 0; } @media print { #sheet-page svg { width: ${PAPER[paper()].css.split(' ')[0]}; height: ${PAPER[paper()].css.split(' ')[1]}; } }`;
+}
+
+const sheetName = () => fileName({ name: settings.sheetTitle || 'Floor plan' }, 'pdf');
+const sheetFile = () => new File([sheetPdf(sheetLayout, settings.sheetTitle || 'Floor plan')], sheetName(), { type: 'application/pdf' });
+
+$('open-sheet').addEventListener('click', () => show('sheet'));
+for (const r of document.querySelectorAll('input[name="paper"]')) r.addEventListener('change', () => { settings.paper = r.value; store(); renderSheet(); });
+$('sheet-title').addEventListener('change', () => { settings.sheetTitle = $('sheet-title').value.trim().slice(0, 60) || 'Floor plan'; store(); renderSheet(); });
+$('sheet-materials').addEventListener('change', e => { settings.sheetMaterials = e.target.checked; store(); renderSheet(); });
+$('sheet-print').addEventListener('click', () => { if (sheetLayout) window.print(); });
+$('sheet-pdf').addEventListener('click', () => { if (sheetLayout) download(sheetFile(), sheetName()); });
+$('sheet-share').addEventListener('click', async () => {
+  if (!sheetLayout) return;
+  const file = sheetFile();
+  try { await navigator.share({ files: [file], title: settings.sheetTitle || 'Floor plan' }); } catch (err) { if (err?.name !== 'AbortError') download(file, file.name); }
+});
+
 // settings
 function fillSettings() {
   for (const r of document.querySelectorAll('input[name="units"]')) r.checked = r.value === settings.units;
@@ -738,13 +1203,16 @@ function fillSettings() {
   $('set-method').value = settings.method;
   $('set-correction').textContent = correctionText();
   $('reset-correction').hidden = Math.abs(settings.correction - 1) < 0.0005;
+  $('set-cues').checked = !!settings.cues;
+  $('backup-share').hidden = !canShareFile('text/plain', 'backup.txt');
 }
 $('open-settings').addEventListener('click', () => { fillSettings(); $('settings').showModal(); });
 for (const r of document.querySelectorAll('input[name="units"]')) {
   r.addEventListener('change', () => { settings.units = r.value; store(); refresh(); });
 }
 $('set-seconds').addEventListener('change', e => { settings.seconds = +e.target.value; store(); });
-$('set-countdown').addEventListener('change', e => { settings.countdown = +e.target.value; store(); });
+$('set-countdown').addEventListener('change', e => { settings.countdown = +e.target.value; store(); setCaptureButton(state.capture ? 'Cancel' : captureLabel()); });
+$('set-cues').addEventListener('change', e => { settings.cues = e.target.checked; store(); if (settings.cues) { cues.prime(); cue('end'); } });
 $('set-method').addEventListener('change', e => { settings.method = e.target.value; store(); refresh(); });
 $('reset-correction').addEventListener('click', () => {
   settings.correction = 1;
@@ -752,10 +1220,45 @@ $('reset-correction').addEventListener('click', () => {
   fillSettings();
   refresh();
 });
+const backupJson = rooms => download(new Blob([backup(rooms)], { type: 'application/json' }), `sweep-backup-${new Date().toISOString().slice(0, 10)}.json`);
 $('backup').addEventListener('click', () => {
   const rooms = listRooms().map(r => loadRoom(r.id)).filter(Boolean);
   if (!rooms.length) { toast('No saved rooms to back up yet.'); return; }
-  download(new Blob([backup(rooms)], { type: 'application/json' }), `sweep-backup-${new Date().toISOString().slice(0, 10)}.json`);
+  backupJson(rooms);
+});
+// From a phone: the backup straight to the share sheet (Drive, email, Quick Share), as a text file Restore reads.
+$('backup-share').addEventListener('click', async () => {
+  const rooms = listRooms().map(r => loadRoom(r.id)).filter(Boolean);
+  if (!rooms.length) { toast('No saved rooms to back up yet.'); return; }
+  const file = backupFile(rooms);
+  try {
+    if (!navigator.canShare?.({ files: [file] })) throw new Error('no share');
+    await navigator.share({ files: [file], title: 'Sweep backup' });
+  } catch (err) {
+    if (err?.name === 'AbortError') return;
+    backupJson(rooms); // no share sheet after all: the download, as before
+  }
+});
+$('house-edit').addEventListener('click', openHouse);
+$('house-dlg').addEventListener('close', () => {
+  if ($('house-dlg').returnValue !== 'save') return;
+  settings.house = readHouse($('house-text').value);
+  store();
+  renderHome();
+  if (state.lidar && !state.capture) setCaptureButton(captureLabel());
+});
+for (const [id, k] of [['set-preview', 'preview'], ['set-across', 'across']]) {
+  $(id).addEventListener('change', e => {
+    settings[k] = e.target.checked;
+    store();
+    if (!settings.preview && !settings.across) clearPreview();
+    renderPreviewNote();
+    renderAcross();
+  });
+}
+$('ac-hold').addEventListener('click', () => {
+  state.held = state.held ? null : acrossNow();
+  renderAcross();
 });
 $('restore').addEventListener('change', async e => {
   const file = e.target.files[0];
@@ -767,7 +1270,7 @@ $('restore').addEventListener('change', async e => {
   let n = 0, bad = 0, full = false;
   for (const rec of rooms) {
     let summary;
-    try { summary = summaryOf(makePlan(rec.looks.map(decodeLook), { correction: settings.correction, straighten: rec.straighten !== false })); } catch { bad++; continue; }
+    try { summary = summaryOf(planOf(rec)); } catch { bad++; continue; }
     try { saveRoom(rec, summary); n++; } catch (err) { if (err.message === 'full') { full = true; break; } bad++; }
   }
   const damaged = bad ? ` ${plural(bad, 'room was', 'rooms were')} damaged and left out.` : '';
@@ -781,6 +1284,8 @@ function refresh() {
   const s = document.body.dataset.screen;
   if (s === 'home') { renderHome(); renderHero(); }
   if (s === 'plan') renderPlan();
+  if (s === 'sheet') renderSheet();
+  if (s === 'shared') renderShared();
 }
 
 let resizeTimer;
@@ -812,7 +1317,9 @@ document.addEventListener('visibilitychange', async () => {
 $('backup-field').hidden = single;
 show('home');
 setTimeout(renderHero, 30);
+openLinkFromHash();
+watchPlugs();
 if (!single && 'serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 // for the tests and screenshots
-window.sweep = { state, settings, startDemo, makePlan, capture, renderPlan };
+window.sweep = { state, settings, startDemo, makePlan, capture, renderPlan, planOf, openLinkFromHash, linkFor, askPreview, renderAcross, cues };

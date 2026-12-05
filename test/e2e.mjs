@@ -66,9 +66,26 @@ function watch(page, problems) {
 
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true });
 await ctx.addInitScript(seedRandom, 7);
+await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base.slice(0, -1) });
+// The tone and the buzz, written down as they happen: the oscillators the page starts, and navigator.vibrate.
+await ctx.addInitScript(() => {
+  window.cueLog = [];
+  navigator.vibrate = p => { window.cueLog.push(`buzz ${p}`); return true; };
+  const Real = window.AudioContext;
+  window.AudioContext = class extends Real {
+    createOscillator() {
+      const o = super.createOscillator();
+      const start = o.start.bind(o);
+      o.start = t => { window.cueLog.push(`tone ${o.frequency.value}`); start(t); };
+      return o;
+    }
+  };
+});
 const page = await ctx.newPage();
 const problems = [];
 watch(page, problems);
+let workerAsked = 0;
+page.on('request', r => { if (r.url().endsWith('/js/preview-worker.js')) workerAsked++; });
 const text = sel => page.locator(sel).innerText();
 const screen = () => page.evaluate(() => document.body.dataset.screen);
 const toast = () => page.locator('#toast').textContent();
@@ -83,6 +100,8 @@ check(await page.title() === 'Sweep', 'title');
 await until(() => page.locator('#hero-plan svg').count().then(n => n === 1), 3000, 'the home screen should draw a sample plan');
 check((await text('#support')).length > 20, 'the home screen says how to connect');
 check(await page.locator('#rooms-empty').isVisible(), 'no rooms yet');
+check(!(await page.locator('#rooms-tools').isVisible()), 'no Sheet or link without rooms');
+check((await text('#house-sum')).startsWith('List the rooms you’re going to measure.'), 'the house list says what it is for');
 
 // Installable: Chrome finds a manifest with no errors, and nothing that stops it installing.
 const cdp = await ctx.newCDPSession(page);
@@ -97,6 +116,7 @@ await page.click('#open-settings');
 await page.selectOption('#set-countdown', '0');
 await page.selectOption('#set-seconds', '2');
 await page.check('input[name="units"][value="ft"]');
+check(await page.isChecked('#set-cues'), 'the tone and buzz are on unless switched off');
 await page.click('#settings button[value="close"]');
 check(!(await page.locator('#settings').evaluate(d => d.open)), 'settings close');
 
@@ -115,6 +135,39 @@ check(details['Standard scan'] === '2,000 samples a second' && details.Connectio
 check(await page.evaluate(() => { const c = document.getElementById('radar'); return c.width > 300 && c.height > 300; }), 'the live view is drawn');
 check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the live view fits a phone');
 
+// The outline Sweep would draw, worked out in a worker about once a second.
+await until(() => page.locator('#preview-note').isVisible(), 6000, 'the outline preview should appear');
+check(/^Outline preview: \d+% of the walls seen\./.test(await text('#preview-note')), `preview note: ${await text('#preview-note')}`);
+check(await page.evaluate(() => window.sweep.state.preview.runs.length >= 4 && !window.sweep.state.preview.rough), 'the preview has the room’s walls');
+check(workerAsked > 0, 'the preview runs in a worker');
+check(await page.isChecked('#set-preview') && !(await page.isChecked('#set-across')), 'the preview on, Across off, to start with');
+// Across: the living room is 15′ 0″ × 19′ 0″; whichever widths it shows (the simulated person may hide a wall) match.
+await page.check('#set-across');
+check(await page.locator('#across').isVisible(), 'Across shows');
+await until(async () => (await text('#ac-fb')) !== '–' || (await text('#ac-lr')) !== '–', 6000, 'Across should show a width');
+{
+  const fb = await text('#ac-fb'), lr = await text('#ac-lr');
+  check((fb === '–' || Math.abs(inches(fb)[0] - 228) <= 1) && (lr === '–' || Math.abs(inches(lr)[0] - 180) <= 1), `Across: front + back ${fb}, left + right ${lr}`);
+}
+await page.click('#ac-hold');
+check((await text('#ac-hold')) === 'Back to live' && (await text('#ac-note')) === 'Held.', 'Hold keeps the figures');
+await page.click('#ac-hold');
+check((await text('#ac-hold')) === 'Hold', 'and lets them go');
+check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the live view with Across fits a phone');
+await page.uncheck('#set-across');
+check(!(await page.locator('#across').isVisible()), 'Across off');
+
+// Start after 10 s: ten seconds to leave the room, then cancelled.
+check(await page.locator('#capture-late').isVisible(), 'Start after 10 s is offered');
+await page.click('#capture-late');
+check(await page.locator('#countdown').isVisible() && (await text('#count-num')) === '10', 'a ten-second countdown');
+check((await text('#count-text')) === 'Step out of the room. A tone sounds when the look starts, and again when it’s done.', `countdown text: ${await text('#count-text')}`);
+check(!(await page.locator('#preview-note').isVisible()), 'the preview pauses during a capture');
+check(!(await page.locator('#capture-late').isVisible()) && (await text('#capture')) === 'Cancel', 'only Cancel during the countdown');
+await page.click('#capture');
+await toastSays('Capture cancelled.', 'cancelled');
+check(!(await page.locator('#countdown').isVisible()), 'the countdown is gone');
+
 // The motor stops and starts. (The scan stops first, so the button flips once that's done.)
 await page.click('#motor');
 await until(async () => (await text('#motor')) === 'Start the motor', 3000, 'motor button flips');
@@ -126,8 +179,15 @@ await page.click('#motor');
 await until(async () => parseFloat(await text('#spin')) > 5, 4000, 'the motor should spin up again');
 
 // ---------- capture ----------
+await page.evaluate(() => { window.cueLog.length = 0; });
 await page.click('#capture');
 await until(async () => (await screen()) === 'plan', 8000, 'a capture should end on the plan');
+{
+  const log = await page.evaluate(() => window.cueLog);
+  const at = s => log.indexOf(s);
+  check(at('buzz 180') >= 0 && at('tone 880') >= 0 && at('buzz 90,70,90') > at('tone 880') && at('tone 660') > at('tone 880') && at('tone 990') > at('tone 660'),
+    `a tone and a buzz at the look’s start, and two tones and a double buzz at its end: ${log}`);
+}
 let size = inches(await text('#size'));
 check(Math.abs(size[0] - 180) <= 1 && Math.abs(size[1] - 228) <= 1, `the living room is 15′ 0″ × 19′ 0″, got ${await text('#size')}`);
 check(Math.abs(parseInt(await text('#area')) - 285) <= 2, `about 285 sq ft, got ${await text('#area')}`);
@@ -188,6 +248,35 @@ check(svg.name === 'front-room.svg' && svgText.startsWith('<svg') && svgText.inc
 const cad = await saveAs('dxf');
 check(cad.name === 'front-room.dxf' && cad.body.toString().startsWith('0\r\nSECTION\r\n2\r\nHEADER') && cad.body.toString().includes('OUTLINE'), 'a DXF');
 
+// Materials: flooring, baseboard and walls; a ceiling height typed in; copied.
+check(await page.locator('#materials dt').count() === 3 && (await page.locator('#materials dt').allInnerTexts()).join() === 'Flooring,Baseboard,Walls', 'three materials');
+check((await page.inputValue('#mat-ceiling')) === '8′ 0″', 'an 8 ft ceiling to start with');
+{
+  const walls = async () => parseInt((await page.locator('#materials dd').nth(2).innerText()).replace(',', ''));
+  const floor = parseInt((await page.locator('#materials dd').nth(0).innerText()).replace(',', ''));
+  check(Math.abs(floor - Math.round(parseInt(await text('#area')) * 1.1)) <= 1, `flooring is the area plus 10%: ${floor}`);
+  const at8 = await walls();
+  await page.fill('#mat-ceiling', "10'");
+  await page.locator('#mat-ceiling').blur();
+  await until(async () => (await page.inputValue('#mat-ceiling')) === '10′ 0″', 2000, 'the ceiling should read 10′ 0″');
+  check(Math.abs((await walls()) - at8 * 10 / 8) <= 2, `walls at 10 ft: ${await walls()} against ${at8} at 8 ft`);
+}
+await page.click('#mat-copy');
+await toastSays('Materials copied.', 'materials copied');
+check((await page.evaluate(() => navigator.clipboard.readText())).startsWith('Front room\nFlooring: '), 'the figures on the clipboard');
+check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the plan with its materials fits a phone');
+
+// A plan link: the drawing inside the address, copied.
+await page.click('#share-link');
+await until(() => page.locator('#link-dlg').evaluate(d => d.open), 2000, 'the link dialog should open');
+const planLink = await page.inputValue('#link-url');
+check(planLink.startsWith(`${base}#plan=`) && planLink.length < 600, `a plan link: ${planLink.length} characters`);
+check((await text('#link-what')) === 'This link carries the drawing of Front room: its outline, openings, furniture, name and units.', 'the dialog says what the link carries');
+await page.click('#link-copy');
+await toastSays('Link copied.', 'link copied');
+check((await page.evaluate(() => navigator.clipboard.readText())) === planLink, 'the link on the clipboard');
+await page.click('#link-dlg button[value="close"]');
+
 // Metres.
 await page.click('#open-settings');
 await page.check('input[name="units"][value="m"]');
@@ -235,8 +324,92 @@ check(await screen() === 'home' && await page.locator('#rooms-empty').isVisible(
 await page.click('#open-settings');
 await page.setInputFiles('#restore', backupFile);
 await toastSays('Restored 1 room.', 'restore toast');
-await page.click('#settings button[value="close"]');
 check(await page.locator('#room-list li').count() === 1 && (await text('#room-list .room-name')) === 'Front room', 'restored');
+// a backup that came by way of a phone's share sheet is a .txt file: Restore reads it too
+await page.setInputFiles('#restore', { name: 'sweep-backup.txt', mimeType: 'text/plain', buffer: await readFile(backupFile) });
+await toastSays('Restored 1 room.', 'restore from a .txt');
+await page.click('#settings button[value="close"]');
+check(await page.locator('#room-list li').count() === 1, 'the same room, not a copy');
+
+// ---------- plan links ----------
+// The link made earlier, opened: the room is already here, so there's nothing to save twice.
+await page.goto(planLink);
+await until(async () => (await screen()) === 'shared', 4000, 'a plan link should open the From a plan link screen');
+check((await text('#shared-sum')).startsWith('Front room: 15′ 0″ × 19′ 0″'), `shared summary: ${await text('#shared-sum')}`);
+check(await page.locator('#shared-list svg').count() === 1, 'its plan drawn');
+check(await page.locator('#shared-save').isDisabled() && (await text('#shared-save')) === 'Already in your rooms', 'already saved');
+await page.click('#shared .back');
+check(await screen() === 'home' && await page.evaluate(() => location.hash === ''), 'back to Rooms, the link taken off the address');
+// A link with two other rooms, made the way the app makes one.
+const twoRooms = await page.evaluate(async () => {
+  const { shapeOf } = await import('./js/shape.js');
+  const { SAMPLE_ROOMS, simulateLooks } = await import('./js/sim.js');
+  const rooms = [1, 2].map(i => ({ name: SAMPLE_ROOMS[i].name, shape: shapeOf(window.sweep.makePlan(simulateLooks(SAMPLE_ROOMS[i], { looks: 2, seconds: 2.5, seed: 3 }))) }));
+  return window.sweep.linkFor(rooms);
+});
+await page.goto(twoRooms);
+await until(async () => (await screen()) === 'shared', 4000, 'the second link should open');
+check(/^2 rooms, \d+ sq ft of floor inside the walls\.$/.test(await text('#shared-sum')) && await page.locator('#shared-list .shared-card').count() === 2, 'two rooms from the link');
+check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the link’s rooms fit a phone');
+await page.click('#shared-save');
+await toastSays('Saved 2 rooms to Rooms.', 'saved from the link');
+check(await screen() === 'home' && await page.locator('#room-list li').count() === 3, 'three rooms now');
+// A room from a link: the drawing only.
+await page.locator('#room-list a', { hasText: 'Kitchen' }).click();
+check((await text('#looks')).startsWith('From a plan link: the drawing only'), 'a linked room says what it is');
+check(!(await page.locator('#second').isVisible()) && !(await page.locator('#straighten-toggle').isVisible()), 'no second look or straightening for a drawing');
+check(/^20′ 0″ × 16′ 1″$/.test(await text('#size')), `the kitchen’s size from the link: ${await text('#size')}`);
+await page.click('#plan-back');
+
+// ---------- the sheet ----------
+check(await page.locator('#rooms-tools').isVisible(), 'Sheet and link with rooms saved');
+await page.click('#open-sheet');
+check(await screen() === 'sheet' && await page.locator('#sheet-page svg').count() === 1, 'the sheet');
+const sheetText = () => page.locator('#sheet-page svg text').allTextContents();
+for (const name of ['Front room', 'Kitchen', 'Bedroom']) check((await sheetText()).filter(t => t === name).length === 2, `${name} on the sheet and in its table`);
+check(/^3 rooms at \d+\/\d+″ = 1′ \(1:\d+\) on Letter\.$/.test(await text('#sheet-scale')), `scale: ${await text('#sheet-scale')}`);
+await page.locator('#sheet-rooms label', { hasText: 'Bedroom' }).click();
+check((await text('#sheet-scale')).startsWith('2 rooms at') && !(await sheetText()).includes('Bedroom'), 'a room left off');
+await page.locator('#sheet-rooms label', { hasText: 'Bedroom' }).click();
+await page.check('#sheet-materials');
+check((await sheetText()).includes('Baseboard'), 'materials in the table');
+await page.uncheck('#sheet-materials');
+check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the sheet screen fits a phone');
+// the PDF: one page of Helvetica, every room named
+const sheetPdf = await (async () => {
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#sheet-pdf')]);
+  return { name: dl.suggestedFilename(), body: await readFile(await dl.path()) };
+})();
+{
+  const pdf = sheetPdf.body.toString('latin1');
+  check(sheetPdf.name === 'floor-plan.pdf' && pdf.startsWith('%PDF-1.4') && pdf.endsWith('%%EOF\n'), 'a PDF file');
+  check(/\/Count 1 /.test(pdf) && /\/MediaBox \[0 0 612 792\]/.test(pdf), 'one Letter page');
+  check(['Front room', 'Kitchen', 'Bedroom'].every(n => pdf.includes(`(${n}) Tj`)), 'every room in the PDF');
+  const xref = +pdf.match(/startxref\n(\d+)/)[1];
+  check(pdf.slice(xref, xref + 4) === 'xref', 'its cross-reference table where it says');
+}
+// Print: the sheet alone, on one page of the paper chosen
+await page.evaluate(() => { window.printed = 0; window.print = () => { window.printed++; }; });
+await page.click('#sheet-print');
+check(await page.evaluate(() => window.printed) === 1, 'Print opens the print dialog');
+await page.emulateMedia({ media: 'print' });
+check(!(await page.locator('header.top').isVisible()) && !(await page.locator('.sheet-side').isVisible()) && await page.locator('#sheet-page svg').isVisible(), 'printing shows the sheet alone');
+{
+  const printed = (await page.pdf({ preferCSSPageSize: true })).toString('latin1');
+  check((printed.match(/\/Type\s*\/Page\b(?!s)/g) || []).length === 1 && /\/MediaBox \[0 0 612 792\]/.test(printed), 'printed on one Letter page');
+}
+await page.emulateMedia({ media: 'screen' });
+await page.check('input[name="paper"][value="a4"]');
+check((await text('#sheet-scale')).endsWith('on A4.'), 'A4');
+await page.emulateMedia({ media: 'print' });
+{
+  const printed = (await page.pdf({ preferCSSPageSize: true })).toString('latin1');
+  check((printed.match(/\/Type\s*\/Page\b(?!s)/g) || []).length === 1 && /\/MediaBox \[0 0 59[45]\.\d+ 84[12]\.\d+\]/.test(printed), 'printed on one A4 page');
+}
+await page.emulateMedia({ media: 'screen' });
+await page.check('input[name="paper"][value="letter"]');
+await page.click('#sheet .back');
+check(await screen() === 'home', 'back from the sheet');
 
 // Back to the running sample room, then disconnect.
 await page.click('#demo');
@@ -255,13 +428,14 @@ await page.click('#settings button[value="close"]');
 for (const method of ['usb', 'serial']) {
   const c = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
   await c.addInitScript(m => {
-    localStorage.setItem('sweep.v1.settings', JSON.stringify({ method: m, countdown: 0, seconds: 2, units: 'ft' }));
+    localStorage.setItem('sweep.v1.settings', JSON.stringify({ method: m, countdown: 0, seconds: 2, units: 'ft', house: ['Hall', 'Office'] }));
     const ready = import('/test/unit/fakes.mjs').then(f => {
-      if (m === 'usb') { const dev = new f.FakeCp2102(); window.fakeDevice = dev; return f.fakeUsb(dev); }
+      if (m === 'usb') { const dev = new f.FakeCp2102(); window.fakeDevice = dev; return (window.fakeNav = f.fakeUsb(dev)); }
       const port = new f.FakeSerialPort();
       window.fakeDevice = port;
-      return { getPorts: async () => [], requestPort: async () => port };
+      return (window.fakeNav = f.fakeSerial(port));
     });
+    window.fakesReady = import('/test/unit/fakes.mjs');
     const proxy = new Proxy({}, { get: (t, k) => (...a) => ready.then(x => x[k](...a)) });
     Object.defineProperty(navigator, m, { configurable: true, value: proxy });
   }, method);
@@ -283,14 +457,31 @@ for (const method of ['usb', 'serial']) {
   if (method === 'usb') await until(() => p.evaluate(() => window.fakeDevice.dtr === true), 3000, 'usb: Stop the motor sets DTR');
   else await until(() => p.evaluate(() => window.fakeDevice.signals.at(-1)?.dataTerminalReady === true), 3000, 'serial: Stop the motor sets DTR');
   checks++;
+  check((await p.locator('#capture').innerText()) === 'Capture Hall', `${method}: Capture names the first room on the house list`);
   await p.click('#capture'); // starts the motor again, then looks
   await until(async () => (await p.evaluate(() => document.body.dataset.screen)) === 'plan', 9000, `${method}: capture should end on the plan`);
   const s = inches(await p.locator('#size').innerText());
   check(Math.abs(s[0] - 180) <= 1 && Math.abs(s[1] - 228) <= 1, `${method}: 15′ 0″ × 19′ 0″, got ${await p.locator('#size').innerText()}`);
-  await p.click('#plan-back');
-  await p.click('#plan-back');
+  check((await p.inputValue('#room-name')) === 'Hall', `${method}: the room takes its name from the list`);
+  await p.click('#save');
+  await until(async () => (await p.locator('#toast').textContent()) === 'Saved Hall. Next on the list: Office.', 3000, `${method}: the save names the next room`);
+  checks++;
+  await p.click('#next-room');
+  check((await p.evaluate(() => document.body.dataset.screen)) === 'scan' && (await p.locator('#capture').innerText()) === 'Capture Office', `${method}: Next room goes back to the lidar for the next one`);
   await p.click('#disconnect');
+  await until(async () => (await p.evaluate(() => document.body.dataset.screen)) === 'home', 3000, `${method}: disconnected`);
+  check((await p.locator('#house-sum').innerText()) === '1 of 2 measured. Next: Office.', `${method}: the list on Rooms`);
   if (method === 'usb') { await until(() => p.evaluate(() => window.fakeDevice.requests.at(-1).request === 0x00 && window.fakeDevice.requests.at(-1).value === 0), 3000, 'usb: Disconnect turns the CP2102 interface off'); checks++; }
+  // Plug and go: the adapter plugged in again connects with no tap and no picker.
+  await p.evaluate(async m => {
+    const f = await window.fakesReady;
+    if (m === 'usb') { window.fakeDevice = new f.FakeCp2102(); window.fakeNav.plug(window.fakeDevice); } else window.fakeNav.plug();
+  }, method);
+  await until(async () => (await p.locator('#device-name').innerText()) === 'RPLIDAR A1M8' && (await p.evaluate(() => document.body.dataset.screen)) === 'scan', 5000, `${method}: plugging in should connect`);
+  await until(async () => (await p.locator('#toast').textContent()) === 'Connected to the lidar you plugged in.', 3000, `${method}: and say so`);
+  checks++;
+  await until(async () => parseFloat(await p.locator('#spin').innerText()) > 5, 5000, `${method}: the plugged-in lidar should spin`);
+  await p.click('#disconnect');
   check(probs.length === 0, `${method}: problems ${probs}`);
   await c.close();
 }
