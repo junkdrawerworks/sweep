@@ -28,5 +28,7 @@ test('a second look turned 6 degrees: the plan screen says the looks didn’t li
     assert.ok(!notice.innerHTML.includes('didn’t line up'), `no warning for looks that line up: ${notice.innerHTML}`);
     notice = show([looks[0], looks[1], turned(looks[1], -6)]);
     assert.ok(notice.innerHTML.includes('Look 3 didn’t line up with the first; the lidar may have turned between them. Capture this room again.'), `three looks: ${notice.innerHTML}`);
+    notice = show([looks[0], turned(looks[1], 6), turned(looks[1], -6)]);
+    assert.ok(notice.innerHTML.includes('Looks 2 and 3 didn’t line up with the first;'), `two of three looks: ${notice.innerHTML}`);
   } finally { await h.cleanup(); }
 });

@@ -421,9 +421,11 @@ function noticeText(plan, looks) {
   const out = [];
   // a later look turned further than plan.js lines up: it's merged as it is, and the walls can come out doubled or off
   if (plan.unaligned?.length) {
+    const n = plan.unaligned.map(i => i + 1);
+    const which = n.length === 1 ? `Look ${n[0]}` : `Looks ${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
     out.push(looks === 2
       ? 'The two looks didn’t line up; the lidar may have turned between them. Capture this room again.'
-      : `Look ${plan.unaligned.map(i => i + 1).join(' and ')} didn’t line up with the first; the lidar may have turned between them. Capture this room again.`);
+      : `${which} didn’t line up with the first; the lidar may have turned between them. Capture this room again.`);
   }
   if (plan.rough) out.push('Sweep couldn’t find enough straight walls, so this outline follows the points themselves. Check the lidar sits above the furniture, at about chest height.');
   if (plan.blocked.length) {

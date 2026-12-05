@@ -63,8 +63,10 @@ CHANNEL_WALL = 2.5                 # plastic beside the groove where it runs off
 SCREW_CLEAR = 3.4                  # through hole: prints about 3.1 to 3.2 mm with no hole compensation, so an M3 passes
                                    # with 0.1 to 0.3 mm to spare, and an M2.5 sits within 0.4 mm
 SCREW_LEN = 6.0                    # 6 mm screws
-UNDER_HEAD = 2.5                   # plastic under each screw head: so each screw goes 3.5 mm into its foot
-HEAD_D = 7.4                       # counterbore, wide enough for an M3 washer (7 mm) as a spacer if a screw is long
+UNDER_HEAD = 2.5                   # plastic under each screw head: so an M3 goes 3.5 mm into its foot, and an M2.5 on
+                                   # its 0.5 mm washer 3.0 mm
+HEAD_D = 7.4                       # counterbore, wide enough for an M3 washer (7 mm). One goes under each M2.5 head: a
+                                   # 4.5 mm head alone bears on a ring only about 0.6 mm wide round the printed hole
 
 # ---- the tripod nut: 1/4"-20 hex, 7/16" (11.11 mm) across the flats, 7/32" (5.56 mm) thick ----
 NUT_AF, NUT_T = 11.11 + 0.25, 5.56 + 0.8   # 0.8 mm of height: the slot's roof prints a layer or two low

@@ -25,27 +25,32 @@ air again.
 
 **Parts.** 4 screws, 6 mm, socket or button head, for the lidar's four feet: M2.5 or M3. The thread isn't published
 (sources say M2.5, M3 or 2-56), so try an M2 and an M3 by hand first, never forcing either: M2 loose and M3 won't
-start means M2.5 (buy an assortment with 4, 5 and 6 mm in case the feet are shallow); M3 running in means M3. The
-holes are drawn 3.4 mm and print about 3.1 to 3.2 mm on a Bambu with no hole compensation, so either passes with room
-to spare. If an M3 still binds in the plastic, run a 3.2 mm drill bit through by hand, or reprint with X-Y hole
-compensation (about 0.1 mm for PETG, 0.05 mm for PLA). Two plain 1/4"-20 hex nuts, 7/16" across the flats and about
-7/32" thick, not nylon-insert locknuts (the fit test keeps the first, since a nut pushed into its slot may not come
-back out). 3 zip ties, 150 mm or longer and about 3.6 mm wide (4.8 mm at most): two for the adapter board, one for the
-USB cable. A tripod whose screw sticks up at least 4.5 mm: the floor under the nut is 1.4 mm and the nut's countersink
-takes up to 0.4 mm, so that leaves two full turns. Tighten the tripod screw by hand only.
+start means M2.5 (buy an assortment with 5 and 6 mm in case the feet are shallow); M3 running in means M3. The holes
+are drawn 3.4 mm and print about 3.1 to 3.2 mm on a Bambu with no hole compensation, so either passes with room to
+spare. If an M3 still binds in the plastic, run a 3.2 mm drill bit through by hand, or reprint with X-Y hole
+compensation (about 0.1 mm for PETG, 0.05 mm for PLA). An M2.5 goes in on a flat washer, an M3 one (3.2 × 7 × 0.5 mm,
+which the counterbore takes) or an M2.5 one: its 4.5 mm head alone would bear on a ring of plastic only about 0.6 mm
+wide round the hole and could crush it when snugged. On its washer a 6 mm M2.5 goes 3.0 mm into a foot; a 6 mm M3,
+with no washer, 3.5 mm. Two plain 1/4"-20 hex nuts, 7/16" across the flats and about 7/32" thick, not nylon-insert
+locknuts (the fit test keeps the first, since a nut pushed into its slot may not come back out). 3 zip ties, 150 mm or
+longer and about 3.6 mm wide (4.8 mm at most): two for the adapter board, one for the USB cable. A tripod whose screw
+sticks up at least 4.5 mm: the floor under the nut is 1.4 mm and the nut's countersink takes up to 0.4 mm, so that
+leaves two full turns. Tighten the tripod screw by hand only.
 
 **Putting it together.** With the lidar upside down on a towel, push the cable's 3-pin and 4-pin plugs into the two
 sockets beside the motor before anything goes on it. Lead their wires towards the long side the apron goes on (the
 4-pin's end of the row, away from the motor's own 2-pin plug) in a gentle curve, not folded at the plug, so they pass
 above the round capacitor beside the 4-pin socket and reach the level of the feet's ends. Set the stand on it face
 down: the four feet on the four holes, the plugs over the opening, the wires lying in the groove where it leaves the
-lidar's edge. Check it sits on all four feet without rocking and nothing presses on a wire, then screw it on. Slide
+lidar's edge. Check it sits on all four feet without rocking and nothing presses on a wire, then screw it on (M2.5s on their
+washers) and snug the screws, no more. Slide
 the nut into the slot in the round boss with two of its flat sides against the slot's walls, so a corner goes in
 first, and push it home until it's centred over the hole. Turn it over (easiest on the tripod, or with the apron out
 over a table's edge so the ties can pass under it) and plug the 7-pin plug and the micro-USB cable into the adapter
 board. Lay the board on the apron, 7-pin end towards the lidar and about 8 mm short of the first pair of slots, and
 zip-tie it down with each tie across bare board, not a socket. Tie the USB cable to the slots at the end of the apron:
-as drawn, that tie lands on the micro-USB plug's moulded end rather than the cable, which is fine for now.
+as drawn, that tie lands on the micro-USB plug's moulded end rather than the cable and holds it by friction alone (a
+gentle tug goes to the stand, a hard one to the board's socket), which is fine for now.
 
 **What it's based on.** The feet's positions come from a model of the A1M8 (hidmic/airi-hw's
 `RPLIDAR-A1M8-R1.stl`): four hex standoffs, 5 mm across the flats, at (-41.77, ±20) and (28.23, ±28) mm, which agree
