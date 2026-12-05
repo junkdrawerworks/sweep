@@ -50,6 +50,28 @@
         <ul id="room-list" class="room-list"></ul>
         <p id="rooms-empty" class="empty">Rooms you save show up here, with their size and area.</p>
         <p id="rooms-total" class="total" hidden></p>
+        <div class="row wrap" id="rooms-tools" hidden>
+          <button type="button" id="open-sheet" class="secondary">Sheet of all rooms</button>
+          <button type="button" id="link-all" class="secondary">Link to all rooms</button>
+        </div>
+      </section>
+
+      <section class="floors" id="floors-sec" aria-labelledby="floors-h" hidden>
+        <div class="house-head">
+          <h3 id="floors-h">Floor plans</h3>
+          <button type="button" id="floor-new" class="quiet">New floor plan</button>
+        </div>
+        <p class="small" id="floors-empty">Put saved rooms together into one plan of the floor: join them at the doorways they share, or drag them into place.</p>
+        <ul id="floor-list" class="room-list"></ul>
+      </section>
+
+      <section class="house" aria-labelledby="house-h">
+        <div class="house-head">
+          <h3 id="house-h">Rooms to measure</h3>
+          <button type="button" id="house-edit" class="quiet">Make a list</button>
+        </div>
+        <p id="house-sum" class="small"></p>
+        <ul id="house-list" class="house-list"></ul>
       </section>
     </section>
 
@@ -60,12 +82,15 @@
         <span class="badge" id="demo-badge" hidden>Simulated</span>
       </div>
       <div class="scan-grid">
-        <div class="radar-wrap">
-          <canvas id="radar" aria-label="What the lidar sees, from above, its front at the top"></canvas>
-          <div id="countdown" class="countdown" hidden>
-            <span id="count-num">3</span>
-            <span id="count-text">Get below the beam, or step out of the room</span>
+        <div class="radar-col">
+          <div class="radar-wrap">
+            <canvas id="radar" aria-label="What the lidar sees, from above, its front at the top"></canvas>
+            <div id="countdown" class="countdown" hidden>
+              <span id="count-num">3</span>
+              <span id="count-text">Get below the beam, or step out of the room</span>
+            </div>
           </div>
+          <p class="preview-note" id="preview-note" hidden></p>
         </div>
         <div class="scan-side">
           <dl class="readouts">
@@ -73,13 +98,30 @@
             <div><dt>Points a second</dt><dd id="sps">–</dd></div>
             <div><dt>Health</dt><dd id="health">–</dd></div>
           </dl>
+          <div id="across" class="across" hidden>
+            <div class="across-grid">
+              <div class="ac"><span>Front</span><b id="ac-front">–</b></div>
+              <div class="ac"><span>Back</span><b id="ac-back">–</b></div>
+              <div class="ac sum"><span>Front + back</span><b id="ac-fb">–</b></div>
+              <div class="ac"><span>Left</span><b id="ac-left">–</b></div>
+              <div class="ac"><span>Right</span><b id="ac-right">–</b></div>
+              <div class="ac sum"><span>Left + right</span><b id="ac-lr">–</b></div>
+            </div>
+            <div class="across-foot">
+              <button type="button" id="ac-hold" class="secondary">Hold</button>
+              <p class="small" id="ac-note"></p>
+            </div>
+          </div>
           <p class="hint" id="scan-hint">Stand the lidar about chest height, in the middle of the room, where it can see every wall. Close the blinds: the laser goes through glass.</p>
           <button type="button" id="capture" class="primary big">Capture</button>
+          <button type="button" id="capture-late" class="secondary late">Start after 10 s</button>
           <div class="row">
             <button type="button" id="motor" class="secondary">Stop the motor</button>
             <button type="button" id="disconnect" class="quiet">Disconnect</button>
           </div>
           <p class="note" id="motor-note" hidden></p>
+          <label class="toggle"><input type="checkbox" id="set-preview"> Show the outline it would draw</label>
+          <label class="toggle"><input type="checkbox" id="set-across"> Measure across the room</label>
           <details id="device" class="device">
             <summary>Lidar details</summary>
             <dl id="device-list" class="kv"></dl>
@@ -104,10 +146,11 @@
             <span class="area" id="area"></span>
           </div>
           <div class="notice" id="notice" role="status" hidden></div>
-          <div class="plan-wrap"><div id="plan-svg" class="plan-svg"></div></div>
-          <div class="row">
+          <div class="plan-wrap editable"><div id="plan-svg" class="plan-svg" tabindex="0" aria-label="The plan. Tap an edge to fix it; tap a piece of furniture to pick it up, then drag it."></div></div>
+          <div class="row wrap">
             <button type="button" id="second" class="secondary">Second look</button>
             <button type="button" id="save" class="primary">Save room</button>
+            <button type="button" id="next-room" class="primary" hidden>Next room</button>
           </div>
         </div>
         <div class="plan-side">
@@ -121,21 +164,179 @@
             <h3 id="openings-h">Openings</h3>
             <ul id="openings" class="walls"></ul>
           </section>
+          <section aria-labelledby="fixes-h" id="fixes-sec">
+            <h3 id="fixes-h">Fixes</h3>
+            <ol id="fixes" class="walls fixes"></ol>
+            <div class="row wrap">
+              <button type="button" id="fix-open" class="secondary">Fix an edge</button>
+              <button type="button" id="fix-undo" class="secondary" hidden>Undo</button>
+            </div>
+            <p class="small">Tap an edge of the drawing to set it as a wall, door, window or mirror, or to lock a wall to your tape. Fixes are for this room only, and stay with it.</p>
+          </section>
+          <section aria-labelledby="plan-furniture-h" id="plan-furniture-sec">
+            <h3 id="plan-furniture-h">Furniture</h3>
+            <ul id="plan-pieces" class="walls"></ul>
+            <p id="plan-pieces-empty" class="small">Try your own furniture in the room: a sofa, a bed, a rug, or any size you type.</p>
+            <div id="plan-piece-tools" class="piece-tools" hidden>
+              <dl id="plan-piece-clear" class="kv clear"></dl>
+              <p id="plan-piece-warn" class="warn" hidden></p>
+              <div class="row">
+                <button type="button" id="plan-piece-turn" class="secondary">Turn</button>
+                <button type="button" id="plan-piece-remove" class="quiet danger">Remove</button>
+              </div>
+            </div>
+            <button type="button" id="plan-piece-add" class="secondary">Add furniture</button>
+            <p id="plan-pieces-hint" class="small" hidden>Tap a piece to pick it up, then drag it: it settles against a wall it’s close to. With a keyboard, arrow keys move it and R turns it.</p>
+          </section>
+          <section aria-labelledby="materials-h" id="materials-sec">
+            <h3 id="materials-h">Materials</h3>
+            <dl id="materials" class="kv materials"></dl>
+            <div class="mat-inputs">
+              <label class="field">Ceiling <input id="mat-ceiling" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+              <label class="field">Flooring waste
+                <select id="mat-waste"><option value="0">None</option><option value="5">5%</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option></select>
+              </label>
+            </div>
+            <p class="small" id="mat-note">Sweep can’t tell a door from a window, so every opening is left out of the baseboard, and out of the walls full height.</p>
+            <button type="button" id="mat-copy" class="quiet">Copy the figures</button>
+          </section>
           <section aria-labelledby="export-h" id="export-sec">
             <h3 id="export-h">Export</h3>
             <div class="row wrap">
               <button type="button" class="secondary" data-export="png">Image</button>
               <button type="button" class="secondary" data-export="svg">Drawing</button>
               <button type="button" class="secondary" data-export="dxf">CAD file</button>
+              <button type="button" class="secondary" id="share-link">Link</button>
               <button type="button" class="secondary" data-export="share" id="share" hidden>Share</button>
             </div>
-            <p class="small">Image and drawing: the plan with its measurements. CAD file: DXF in millimetres, for OpenSCAD, Fusion or SketchUp.</p>
+            <p class="small">Image and drawing: the plan with its measurements. CAD file: DXF in millimetres, for OpenSCAD, Fusion or SketchUp. Link: the plan itself, inside the link, to open read-only on another phone or computer.</p>
           </section>
-          <label class="toggle"><input type="checkbox" id="show-points"> Show what the lidar saw</label>
-          <label class="toggle"><input type="checkbox" id="straighten"> Straighten walls</label>
+          <label class="toggle" id="points-toggle"><input type="checkbox" id="show-points"> Show what the lidar saw</label>
+          <label class="toggle" id="straighten-toggle"><input type="checkbox" id="straighten"> Straighten walls</label>
           <button type="button" id="delete" class="quiet danger">Delete room</button>
         </div>
       </div>
+    </section>
+
+    <section id="sheet" class="screen" hidden>
+      <div class="bar">
+        <button type="button" class="back" id="sheet-back" data-go="home">Rooms</button>
+        <span class="bar-title">Sheet</span>
+      </div>
+      <div class="sheet-grid">
+        <div class="sheet-side">
+          <label class="field">Title <input id="sheet-title" maxlength="60" autocomplete="off"></label>
+          <fieldset>
+            <legend>Paper</legend>
+            <label><input type="radio" name="paper" value="letter"> Letter</label>
+            <label><input type="radio" name="paper" value="a4"> A4</label>
+          </fieldset>
+          <fieldset class="chips" id="sheet-rooms-f">
+            <legend>Rooms on it</legend>
+            <div id="sheet-rooms" class="chip-row"></div>
+          </fieldset>
+          <label class="toggle"><input type="checkbox" id="sheet-materials"> Add materials to the table</label>
+          <p class="small" id="sheet-scale"></p>
+          <div class="row wrap">
+            <button type="button" id="sheet-print" class="primary">Print</button>
+            <button type="button" id="sheet-pdf" class="secondary">PDF</button>
+            <button type="button" id="sheet-share" class="secondary" hidden>Share PDF</button>
+          </div>
+          <p class="small">Every room at one scale, with a table of sizes and the total. Print at 100% (Actual size) for the scale to hold; the tape along the top of the sheet shows whether it did.</p>
+        </div>
+        <div class="sheet-paper"><div id="sheet-page" class="sheet-page"></div></div>
+      </div>
+    </section>
+
+    <section id="floor" class="screen" hidden>
+      <div class="bar">
+        <button type="button" class="back" data-go="home">Rooms</button>
+        <input id="floor-name" class="name-input" aria-label="Floor plan name" maxlength="40" autocomplete="off">
+      </div>
+      <div class="plan-grid">
+        <div class="plan-main">
+          <div class="summary">
+            <span class="tape-label" id="floor-size">–</span>
+            <span class="area" id="floor-area"></span>
+          </div>
+          <div class="notice" id="floor-notice" role="status" hidden></div>
+          <div class="plan-wrap editable"><div id="floor-svg" class="plan-svg" tabindex="0" aria-label="The floor plan. Tap a room to pick it up, then drag it; it snaps to the walls beside it."></div></div>
+          <p class="empty" id="floor-empty">Add rooms from the list: each goes beside the last. Then join them at a doorway, or drag them into place.</p>
+          <div id="floor-tools" class="floor-tools" hidden>
+            <p class="small"><strong id="floor-picked"></strong> is picked up. Drag it, or use the arrow keys; it snaps to the nearest wall of a room already placed, across an inside wall or in line with one. Two captures that overlap are drawn as one room.</p>
+            <div class="row">
+              <button type="button" id="floor-turn" class="secondary">Turn</button>
+              <button type="button" id="floor-remove" class="quiet">Take off the floor</button>
+            </div>
+          </div>
+        </div>
+        <div class="plan-side">
+          <section aria-labelledby="floor-join-h" id="floor-join" hidden>
+            <h3 id="floor-join-h">Join at a doorway</h3>
+            <label class="field"><span id="join-a-label">Doorway</span> <select id="join-a"></select></label>
+            <label class="field">The doorway it meets <select id="join-b"></select></label>
+            <button type="button" id="join" class="primary">Join</button>
+            <p class="small" id="join-none" hidden></p>
+            <p class="small">The room picked turns to face the other and lines up with it, across an inside wall. You can also tap the dots on the drawing.</p>
+          </section>
+          <section aria-labelledby="floor-rooms-h">
+            <h3 id="floor-rooms-h">Rooms on this floor</h3>
+            <ul id="floor-rooms" class="walls floor-rooms"></ul>
+          </section>
+          <section aria-labelledby="floor-add-h" id="floor-add-sec">
+            <h3 id="floor-add-h">Add a room</h3>
+            <div id="floor-add" class="chip-row"></div>
+          </section>
+          <section aria-labelledby="floor-figures-h">
+            <h3 id="floor-figures-h">Area</h3>
+            <dl id="floor-figures" class="kv materials"></dl>
+            <p class="small" id="floor-estimate"></p>
+            <div class="mat-inputs">
+              <label class="field">Inside walls <input id="floor-inner" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+              <label class="field">Outside walls <input id="floor-outer" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+            </div>
+          </section>
+          <section aria-labelledby="floor-furniture-h">
+            <h3 id="floor-furniture-h">Furniture</h3>
+            <ul id="floor-pieces" class="walls"></ul>
+            <p id="floor-pieces-empty" class="small">Furniture you add here stays with the room it stands in.</p>
+            <div id="floor-piece-tools" class="piece-tools" hidden>
+              <dl id="floor-piece-clear" class="kv clear"></dl>
+              <p id="floor-piece-warn" class="warn" hidden></p>
+              <div class="row">
+                <button type="button" id="floor-piece-turn" class="secondary">Turn</button>
+                <button type="button" id="floor-piece-remove" class="quiet danger">Remove</button>
+              </div>
+            </div>
+            <button type="button" id="floor-piece-add" class="secondary">Add furniture</button>
+            <p id="floor-pieces-hint" class="small" hidden>Tap a piece to pick it up, then drag it. Arrow keys move it and R turns it.</p>
+          </section>
+          <section aria-labelledby="floor-export-h">
+            <h3 id="floor-export-h">Export</h3>
+            <div class="row wrap">
+              <span id="floor-export" class="row wrap inline">
+                <button type="button" class="secondary" id="floor-png">Image</button>
+                <button type="button" class="secondary" id="floor-svgx">Drawing</button>
+                <button type="button" class="secondary" id="floor-dxf">CAD file</button>
+              </span>
+              <button type="button" class="secondary" id="floor-sheet">Sheet</button>
+            </div>
+            <p class="small">The whole floor, with each room’s walls measured, as an image, a drawing, a DXF with every room's outline, or on the one-page sheet.</p>
+          </section>
+          <button type="button" id="floor-delete" class="quiet danger">Delete floor</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="shared" class="screen" hidden>
+      <div class="bar">
+        <button type="button" class="back" data-go="home">Rooms</button>
+        <span class="bar-title">From a plan link</span>
+      </div>
+      <p class="lede shared-sum" id="shared-sum"></p>
+      <div id="shared-list" class="shared-list"></div>
+      <p class="small">A room from a link is its drawing only. You can view it, export it and put it on a sheet, but it can’t be re-planned or checked against a tape.</p>
+      <div class="row"><button type="button" id="shared-save" class="primary">Save to my rooms</button></div>
     </section>
   </main>
 
@@ -153,6 +354,7 @@
       <label class="field">Time to get out of the way
         <select id="set-countdown"><option value="0">None</option><option value="3">3 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option></select>
       </label>
+      <label class="toggle"><input type="checkbox" id="set-cues"> A tone and a buzz when each look starts and ends</label>
       <label class="field">Connect with
         <select id="set-method"><option value="auto">Whatever suits this device</option><option value="serial">Web Serial (computers)</option><option value="usb">WebUSB (Android)</option></select>
       </label>
@@ -165,7 +367,8 @@
         <span>Backup</span>
         <div class="row wrap">
           <button type="button" id="backup" class="secondary">Back up all rooms</button>
-          <label class="secondary file-btn">Restore from a backup<input type="file" id="restore" accept=".json,application/json" hidden></label>
+          <button type="button" id="backup-share" class="secondary" hidden>Share a backup</button>
+          <label class="secondary file-btn">Restore from a backup<input type="file" id="restore" accept=".json,.txt,application/json,text/plain" hidden></label>
         </div>
       </div>
       <p class="small">Rooms and settings stay in this browser. Nothing is sent anywhere.</p>
@@ -182,6 +385,78 @@
       <div class="row end">
         <button value="cancel" class="quiet">Cancel</button>
         <button value="apply" id="cal-apply" class="primary" disabled>Use it</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="house-dlg" class="sheet" aria-labelledby="house-dlg-h">
+    <form method="dialog">
+      <h2 id="house-dlg-h">Rooms to measure</h2>
+      <p>One room per line, in the order you’ll go round. Each capture takes the next name; saving it ticks it off.</p>
+      <label class="field">Rooms <textarea id="house-text" rows="8" placeholder="Kitchen&#10;Living room&#10;Primary bedroom"></textarea></label>
+      <div class="row end">
+        <button value="cancel" class="quiet">Cancel</button>
+        <button value="save" class="primary">Save the list</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="link-dlg" class="sheet" aria-labelledby="link-h">
+    <form method="dialog">
+      <h2 id="link-h">Plan link</h2>
+      <p id="link-what"></p>
+      <label class="field">Link <input id="link-url" readonly></label>
+      <p class="small">Nothing is uploaded: the plan rides inside the link. Whoever opens it sees the plan, read-only, and can save it to their own rooms.</p>
+      <div class="row end">
+        <button value="close" class="quiet">Close</button>
+        <button type="button" id="link-copy" class="secondary">Copy</button>
+        <button type="button" id="link-share" class="primary" hidden>Share</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="fix-dlg" class="sheet" aria-labelledby="fix-h">
+    <form method="dialog">
+      <h2 id="fix-h">Fix the plan</h2>
+      <label class="field">Edge <select id="fix-edge"></select></label>
+      <p class="small" id="fix-what"></p>
+      <fieldset class="chips" id="fix-kinds">
+        <legend id="fix-kinds-legend">It’s a</legend>
+        <div class="chip-row">
+          <button type="button" class="chip" data-kind="wall" id="fix-wall">Wall</button>
+          <button type="button" class="chip" data-kind="door" id="fix-door">Door</button>
+          <button type="button" class="chip" data-kind="window" id="fix-window">Window</button>
+          <button type="button" class="chip" data-kind="mirror" id="fix-mirror">Mirror</button>
+          <button type="button" class="chip" data-kind="opening" id="fix-opening">Opening</button>
+        </div>
+      </fieldset>
+      <label class="field" id="fix-width-f">Width <input id="fix-width" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <h3 id="fix-lock-h">Lock this wall to the tape</h3>
+      <p class="small" id="fix-run"></p>
+      <div class="row">
+        <input id="fix-len" class="grow" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-labelledby="fix-lock-h" placeholder="12' 4&quot;">
+        <button type="button" id="fix-lock" class="secondary">Lock</button>
+        <button type="button" id="fix-unlock" class="quiet" hidden>Unlock</button>
+      </div>
+      <p class="small" id="fix-msg"></p>
+      <div class="row end"><button value="close" class="quiet">Close</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="piece-dlg" class="sheet" aria-labelledby="piece-h">
+    <form method="dialog">
+      <h2 id="piece-h">Add furniture</h2>
+      <div id="piece-presets" class="chip-row presets"></div>
+      <h3>Or type a size</h3>
+      <label class="field">Name <input id="piece-name" maxlength="30" autocomplete="off" placeholder="Bookcase"></label>
+      <div class="mat-inputs">
+        <label class="field">Width <input id="piece-w" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <label class="field">Depth <input id="piece-d" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      </div>
+      <p class="small" id="piece-msg"></p>
+      <div class="row end">
+        <button value="cancel" class="quiet">Cancel</button>
+        <button type="button" id="piece-ok" class="primary">Add</button>
       </div>
     </form>
   </dialog>

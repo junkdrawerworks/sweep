@@ -59,7 +59,7 @@ class El {
 function setNav(k, v) { Object.defineProperty(globalThis.navigator, k, { value: v, configurable: true, writable: true }); }
 
 let copies = 0;
-// opts: { storage, settings, ua, usb, serial, wakeLock }
+// opts: { storage, settings, ua, usb, serial, wakeLock, vibrate, clipboard, share, canShare, AudioContext, hash }
 export async function loadApp(opts = {}) {
   const els = new Map();
   const $ = id => { if (!els.has(id)) els.set(id, new El(id)); return els.get(id); };
@@ -72,7 +72,7 @@ export async function loadApp(opts = {}) {
   const document = {
     getElementById: $,
     querySelectorAll(sel) {
-      if (sel === '.screen') return ['home', 'scan', 'plan'].map($);
+      if (sel === '.screen') return ['home', 'scan', 'plan', 'sheet', 'shared', 'floor'].map($);
       if (sel === '[data-go]') return [scanBack, planBack];
       if (sel.startsWith('input[name="units"]')) return units;
       if (sel === '[data-export]') return exportsEls;
@@ -100,14 +100,16 @@ export async function loadApp(opts = {}) {
     requestAnimationFrame: () => 0,
     cancelAnimationFrame() {},
     devicePixelRatio: 1,
-    location: { protocol: 'file:', hash: '' },
+    location: { protocol: 'file:', hash: opts.hash || '', pathname: '/', search: '', origin: 'null' },
+    history: { calls: [], replaceState(...a) { this.calls.push(a); globalThis.location.hash = ''; } },
+    AudioContext: opts.AudioContext,
     addEventListener(t, fn) { (winListeners[t] ||= []).push(fn); },
     removeEventListener(t, fn) { winListeners[t] = (winListeners[t] || []).filter(f => f !== fn); },
   });
   if (opts.settings) localStorage.setItem('sweep.v1.settings', JSON.stringify(opts.settings));
   setNav('userAgent', opts.ua || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/142');
   setNav('language', 'en-US');
-  for (const k of ['usb', 'serial', 'wakeLock']) {
+  for (const k of ['usb', 'serial', 'wakeLock', 'vibrate', 'clipboard', 'share', 'canShare']) {
     if (opts[k]) setNav(k, opts[k]);
     else delete globalThis.navigator[k];
   }

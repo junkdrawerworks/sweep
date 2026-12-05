@@ -16,6 +16,9 @@ export const supports = {
   usb: () => typeof navigator !== 'undefined' && 'usb' in navigator,
 };
 
+// Is this the lidar's USB adapter (a Silicon Labs CP2102)? By its USB vendor and product ids.
+export const isAdapter = (vendorId, productId) => vendorId === SILABS && productId === CP210X;
+
 export const isAndroid = () => typeof navigator !== 'undefined' &&
   (navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent || ''));
 

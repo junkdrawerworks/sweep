@@ -26,7 +26,7 @@ test('the CAD file is DXF R12 in millimetres, with the outline as one closed pol
   const sections = p.filter((x, i) => x[0] === 2 && p[i - 1]?.[1] === 'SECTION').map(x => x[1]);
   assert.deepEqual(sections, ['HEADER', 'TABLES', 'ENTITIES']);
   const layers = p.filter((x, i) => x[0] === 2 && p[i - 1]?.[1] === 'LAYER').map(x => x[1]);
-  assert.deepEqual(layers, ['OUTLINE', 'WALLS', 'INFERRED', 'OPENINGS', 'OBJECTS']);
+  assert.deepEqual(layers, ['OUTLINE', 'WALLS', 'INFERRED', 'OPENINGS', 'DOORS', 'WINDOWS', 'OBJECTS', 'FURNITURE']);
   // The outline: one POLYLINE on OUTLINE, closed (70 = 1), with a VERTEX per corner, in mm.
   const start = p.findIndex((x, i) => x[1] === 'POLYLINE' && p[i + 1][1] === 'OUTLINE');
   assert.ok(start > 0);
