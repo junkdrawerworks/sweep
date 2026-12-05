@@ -9,8 +9,9 @@
 import { runsFromEdges } from './plan.js';
 import { bbox, dist, polygonArea } from './geom.js';
 
-const KIND = { w: 'wall', i: 'inferred', o: 'opening' };
-const CODE = { wall: 'w', inferred: 'i', opening: 'o' };
+// door and window: openings marked by hand (js/edits.js)
+const KIND = { w: 'wall', i: 'inferred', o: 'opening', d: 'door', n: 'window' };
+const CODE = { wall: 'w', inferred: 'i', opening: 'o', door: 'd', window: 'n' };
 const mm = v => Math.round(v * 1000) / 1000;
 
 // What a link or a saved room may hold, so a damaged or hostile link can't make the page draw something absurd.
@@ -33,7 +34,7 @@ export function checkShape(shape) {
   if (!shape || !Array.isArray(shape.pts) || typeof shape.kinds !== 'string') throw new Error('damaged');
   const { pts, kinds } = shape;
   const objects = shape.objects ?? [];
-  if (pts.length < 3 || pts.length > LIMITS.points || kinds.length !== pts.length || !/^[wio]+$/.test(kinds)) throw new Error('damaged');
+  if (pts.length < 3 || pts.length > LIMITS.points || kinds.length !== pts.length || !/^[wiodn]+$/.test(kinds)) throw new Error('damaged');
   if (!pts.every(isPoint)) throw new Error('damaged');
   if (!Array.isArray(objects) || objects.length > LIMITS.objects) throw new Error('damaged');
   for (const o of objects) {

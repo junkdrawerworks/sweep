@@ -44,3 +44,29 @@ export function truth(spec) {
     openings: (spec.openings || []).map(o => o.width),
   };
 }
+
+// An L-shaped bedroom made from the sample kitchen, longer in each leg, so one spot in each leg can't see the far end
+// of the other: measured as two captures, one from a spot in each leg, and joined on a floor. `spots` are where the
+// lidar stood (x, y in the room's frame, heading as in js/sim.js).
+export const L_ROOM = {
+  id: 'l-bedroom',
+  name: 'L bedroom',
+  outline: [[0, 0], [6.4, 0], [6.4, 2.7], [2.9, 2.7], [2.9, 6.2], [0, 6.2]],
+  openings: [
+    { edge: 0, from: 4.6, width: 0.81, kind: 'door', depth: 1.0 },
+    { edge: 5, from: 3.6, width: 1.2, kind: 'glass' },
+    { edge: 2, from: 1.2, width: 1.5, kind: 'glass' },
+  ],
+  objects: [{ type: 'box', x: 0, y: 0.4, w: 0.6, d: 1.2, height: 2.0 }],
+  person: [],
+  spots: [{ x: 5.2, y: 1.35, heading: 12 }, { x: 1.45, y: 5.0, heading: -21 }],
+};
+// One capture of a spec from a spot.
+export const from = (spec, spot) => ({ ...spec, scanner: spot });
+
+// Where a plan made from a capture at `spot` belongs in the room's own frame: its turn (to the nearest quarter) and the
+// lidar's spot, as a floor placement.
+export function truePlacement(plan, spot) {
+  const rot = ((Math.round(-(spot.heading + plan.rotation) / 90) * 90) % 360 + 360) % 360;
+  return { rot, x: spot.x, y: spot.y };
+}

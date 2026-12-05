@@ -747,6 +747,8 @@ function edgesOf(verts) {
   return out;
 }
 
+export const OPENINGS = new Set(['opening', 'door', 'window']);
+
 // Straight runs of the outline, each measured end to end, with the openings in it.
 function runsOf(edges) {
   const runs = [];
@@ -765,7 +767,8 @@ function runsOf(edges) {
   }
   for (const r of runs) {
     r.len = dist(r.a, r.b);
-    r.openings = r.edges.filter(e => e.kind === 'opening').map(e => ({ a: e.a, b: e.b, width: e.len }));
+    // an opening Sweep saw through, or one marked by hand as a door or a window (js/edits.js)
+    r.openings = r.edges.filter(e => OPENINGS.has(e.kind)).map(e => ({ a: e.a, b: e.b, width: e.len, kind: e.kind }));
     r.seen = r.edges.filter(e => e.kind === 'wall').reduce((s, e) => s + e.len, 0);
   }
   return runs;

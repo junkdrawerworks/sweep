@@ -87,3 +87,17 @@ export function readHouse(text) {
   }
   return out;
 }
+
+// Floors: rooms placed together. One list under one key: { id, name, created, updated, inner, outer, rooms: [{ id, x,
+// y, rot }], separate: [[id, id]] } (separate: rooms that overlap but aren't one room).
+const FLOORS = 'sweep.v1.floors';
+export function listFloors() {
+  const list = read(FLOORS, []);
+  return Array.isArray(list) ? list.filter(f => f && typeof f.id === 'string' && Array.isArray(f.rooms)) : [];
+}
+// Throws Error('full') if the browser's storage is full.
+export function saveFloors(list) { write(FLOORS, list); }
+
+// A room's record written again where it is, leaving the list's order and summaries alone: for changes that don't move
+// its walls (furniture moved on a floor). Throws Error('full') if storage is full.
+export function putRoom(room) { write(ROOM(room.id), room); }
