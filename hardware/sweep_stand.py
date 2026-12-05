@@ -1,5 +1,6 @@
 """The Sweep stand: a plate that the RPLIDAR A1M8 screws onto, with a captive 1/4"-20 nut so it sits on any camera
-tripod, and an apron that holds the lidar's USB adapter board with two zip ties.
+tripod, and an apron that holds the lidar's USB adapter board with two zip ties and the USB cable with a hook-and-loop
+strap.
 
     python3 hardware/sweep_stand.py      writes hardware/sweep-stand.stl and hardware/sweep-fit-test.stl
 
@@ -20,14 +21,22 @@ the hidmic model shows. LIDAR picks the version. The plugs go into the sockets f
 Slamtec's drawing puts the 2020's board 15 mm above the motor's end cap, and a PH1.25 plug stands 5.7 mm off its board,
 so the plugs' backs should end about 9 to 13 mm above the feet's ends, clear of the plate: the opening under the sockets
 is there in case a lidar's plugs sit lower (the guide's step 1.4 measures it). The wires curve down from the plugs into
-a groove in the plate's top face, which gives them a low path out from under the lidar, beneath the board's capacitor
-(about 8 to 11 mm up, beside the 4-pin socket), to the apron.
+a groove in the plate's top face, which gives them a low path beneath the board's capacitor (about 8 to 11 mm up,
+beside the 4-pin socket); past it they leave the groove and cross the plate to the adapter board's 7-pin plug, under
+the lidar's edge. The groove runs on out to the apron, where the board first sat, and costs nothing.
 
 The STLs are written upside down, the way they print: the plate's top face (the one the lidar stands on) on the
 build plate, so it comes out flat, and the nut slot's roof is a short bridge. Upside down means turned over (a
 rotation), never mirrored: a mirror image passes every other check but puts the cable opening on the wrong side of the
 feet, and the first export was one. So before writing, each part is turned back over the way a hand would and must
 have a hole under each foot, room for an M3 in each, and nothing under the sockets or the motor's plug beside them.
+
+The adapter board lies on the apron with its 7-pin end under the lidar's edge, 20 mm nearer the lidar than it first
+was, so the strap can grip the USB cable itself, past the plug's moulded end, rather than the moulding. The board's size,
+its sockets, the plug's moulding and the board's place are parameters below (estimates until the guide's step 1.4
+measures them); the two board ties, the strap's slots and the apron's length follow from them. Before writing, the stand
+must also have both board ties across bare board, clear of the board's two sockets, the strap's slots past the end of
+the moulding, the board lying on plastic, and the board, its 7-pin plug and the moulding clear of the lidar's model.
 """
 import os
 import sys
@@ -77,14 +86,52 @@ BOSS_D = 30.0
 LAYER = 0.2                        # the floor's first two layers over the slot are cut so nothing prints over air; this is
                                    # drawn for 0.2 mm layers: slice at 0.2 or finer, not coarser (at 0.24 the strip vanishes)
 
+# ---- the adapter board (STC-A0317-R03) and the USB plug: estimates until step 1.4 measures them ----
+# Put the measured numbers here and run the script again: the board ties, the strap's slots and the apron's length
+# follow, and the checks before writing say if anything no longer fits.
+BOARD_W, BOARD_L = 18.5, 33.2      # across the apron and along it (Seeed's kit photo, scaled by the CP2102's 5 mm body)
+BOARD_H = 5.2                      # underside to the top of the tallest part, the 7-pin socket: a 1.6 mm board and a
+                                   # 1.25 mm right-angle socket about 3.4 to 3.6 mm tall, with the plug inside it
+J6_LEN = 4.8                       # the 7-pin socket, at the board's lidar end, measured along the board
+J2_LEN, J2_PAST = 5.9, 0.7         # the micro-USB socket at the far end, and how far it stands past the board's edge
+PLUG7_W, PLUG7_PAST = 10.5, 4.0    # the 7-pin plug: its width (1.25 x 7 + 1.75), and how far its back, where the wires
+                                   # leave, stands past the board's lidar end
+MOULD_L = 15.0                     # the micro-USB plug's hard moulded end, behind its metal tip
+MOULD_W, MOULD_H = 11.0, 8.0       # its width and height, rounded up (Molex's is 10.8 x 6.4)
+BOARD_Y = {'2020': 24.0,           # the board's 7-pin end: 20 mm nearer the lidar than the first place (44), so about
+           '2014': 44.0}[LIDAR]    # 11 mm of it is under the lidar's edge (the older lidar's own socket hangs there)
+BOARD_END = BOARD_Y + BOARD_L      # the board's micro-USB end
+MOULD_END = BOARD_END + J2_PAST + MOULD_L   # where the plug's moulding ends and the cable starts
+
+# ---- what the board must clear: the lidar's underside, from the hidmic model in the stand's frame ----
+LIDAR_FLOOR = 8.0                  # the model's flat underside, the older lidar's cover (8.0 to 8.05). The 2020 has no
+                                   # cover, and Slamtec's drawing has nothing on its board lower than its capacitor, 9.6
+                                   # to 11.5 mm up and off to the side, so the model's 8.0 is the lower, and the one used
+LIDAR_BOX = (-61.4, 36.2, -35.9, 35.9)   # the model's outline (over the board, its edge is at y 34.6 to 35.8)
+FOOT_H = 8.0                       # the feet stand 8 mm proud of the underside
+MOTOR_BOSS = (-45.27, 0.0, 7.0, 3.65)    # the motor's end-cap boss: x, y, diameter, and its lowest z
+OLD_SOCKET = {'2014': [(-9.77, 10.23, 24.6, 29.6, 2.05)], '2020': []}[LIDAR]   # x0, x1, y0, y1 and lowest z
+
 # ---- the plate ----
 PLATE = (-50.0, 37.0, -36.0, 36.0)  # x0, x1, y0, y1 under the lidar
-APRON = (-24.0, 24.0, 20.0, 84.0)   # beside it, for the USB adapter board
 CORNER = 7.0
+BED = 256.0                        # the P1S's bed, 256 x 256 mm
 TIE = (2.4, 5.6)                   # zip-tie slot, for ties up to 4.8 mm wide (it prints about 0.3 mm short)
+TIE_CLEAR = 2.0                    # each tie's slot stops this far short of a socket, so a tie anywhere in its slot, or
+                                   # the board a millimetre or two off its place, still crosses bare board
 BOARD_TIES_X = 17.0                # two slots per tie, 34 mm apart: boards up to about 32 mm wide fit between
-BOARD_TIES_Y = (52.0, 70.0)
-CABLE_TIE_Y, CABLE_TIE_X = 80.0, 7.0   # one more tie around the USB cable, so a tug pulls the stand, not the board
+BOARD_TIES_Y = (BOARD_Y + J6_LEN + TIE_CLEAR + TIE[1] / 2,              # just past the 7-pin socket (the first pair
+                BOARD_END - J2_LEN - TIE_CLEAR - TIE[1] / 2)            # is partly under the lidar's edge), and just
+                                                                        # short of the micro-USB socket
+STRAP_SIZE = (13.0, 2.0)           # the widest hook-and-loop strap it takes (12 to 13 mm), and its thickness
+STRAP = (STRAP_SIZE[1] + 1.2, STRAP_SIZE[0] + 1.0)   # its slot, x by y: room for the slot printing about 0.3 mm short
+                                                    # and for the hooks catching on the way through
+STRAP_X = 7.0                      # two slots, 14 mm apart, with the USB cable between them
+STRAP_CLEAR = 2.0                  # the strap's slots start this far past the end of the plug's moulding
+STRAP_Y = MOULD_END + STRAP_CLEAR + STRAP[1] / 2
+END_WALL = 2.5                     # plastic past the strap's slots, to the apron's end
+APRON = (-24.0, 24.0, 20.0, round(STRAP_Y + STRAP[1] / 2 + END_WALL, 1))   # beside the plate, for the board: it ends
+                                                                             # just past the strap's slots
 
 
 def rounded_rect(x0, x1, y0, y1, r):
@@ -155,8 +202,9 @@ def stand(thick=5.0, apron=True, counterbore=True, lighten=False, channel=True):
         for ty in BOARD_TIES_Y:
             for sx in (-1, 1):
                 cut.append(box(sx * BOARD_TIES_X - TIE[0] / 2, sx * BOARD_TIES_X + TIE[0] / 2, ty - TIE[1] / 2, ty + TIE[1] / 2, -thick - 1, 1))
+        # the strap's two slots, past the plug's moulding, so it grips the cable itself
         for sx in (-1, 1):
-            cut.append(box(sx * CABLE_TIE_X - TIE[0] / 2, sx * CABLE_TIE_X + TIE[0] / 2, CABLE_TIE_Y - TIE[1] / 2, CABLE_TIE_Y + TIE[1] / 2, -thick - 1, 1))
+            cut.append(box(sx * STRAP_X - STRAP[0] / 2, sx * STRAP_X + STRAP[0] / 2, STRAP_Y - STRAP[1] / 2, STRAP_Y + STRAP[1] / 2, -thick - 1, 1))
     if lighten:
         # the fit test only needs the feet, the socket and the nut: open the middle up to print faster
         keep = 7.5
@@ -193,16 +241,84 @@ def fit_problems(printed):
             problems.append(f'an M3 would not pass the hole at ({x:g}, {y:g})')
     for i, (x0, x1, y0, y1) in enumerate(SOCKETS + MOTOR_PLUG, 1):
         under = [(x, y) for x in np.linspace(x0 + 0.3, x1 - 0.3, 4) for y in np.linspace(y0 + 0.3, y1 - 0.3, 6)]
-        if any(solid_at(used, x, y, zz) for x, y in under for zz in (z, -2.4)):
+        # -4.0 is below the groove's floor: a mirror image's groove runs under the sockets and would hide them above it
+        if any(solid_at(used, x, y, zz) for x, y in under for zz in (z, -2.4, -4.0)):
             problems.append(f'plastic under {"socket " + str(i) if i <= len(SOCKETS) else "the motor plug"} (a mirror image?)')
     return problems
 
 
-def write_stl(m, name, expect):
+def lidar_keepout():
+    """The room the lidar takes over the stand, from the hidmic model: its four feet, its underside from LIDAR_FLOOR up
+    over its outline, the motor's end-cap boss, and on the older lidar its 7-pin socket."""
+    parts = [hexagon(FOOT_AF).extrude(FOOT_H + 0.1).translate([x, y, 0]) for x, y in FEET]
+    parts.append(box(*LIDAR_BOX, LIDAR_FLOOR, 60))
+    bx, by, bd, bz = MOTOR_BOSS
+    parts.append(cyl(bx, by, bd, bz, LIDAR_FLOOR + 0.1))
+    parts += [box(x0, x1, y0, y1, z0, LIDAR_FLOOR + 0.1) for x0, x1, y0, y1, z0 in OLD_SOCKET]
+    return Manifold.batch_boolean(parts, OpType.Add)
+
+
+def board_solid():
+    """The adapter board with its parts, the 7-pin plug at its lidar end, and the micro-USB plug's moulding at the
+    other, as boxes standing on the apron."""
+    half = BOARD_W / 2
+    return Manifold.batch_boolean([
+        box(-half, half, BOARD_Y, BOARD_END, 0, BOARD_H),
+        box(-PLUG7_W / 2, PLUG7_W / 2, BOARD_Y - PLUG7_PAST, BOARD_Y + J6_LEN, 0, BOARD_H),
+        box(-MOULD_W / 2, MOULD_W / 2, BOARD_END + J2_PAST, MOULD_END, 0, MOULD_H),
+    ], OpType.Add)
+
+
+def open_runs(section, x, y0, y1):
+    """The y ranges where a line at x, from y0 to y1, crosses no plastic in a cross-section: the slots it passes."""
+    line = CrossSection.square([0.2, y1 - y0]).translate([x - 0.1, y0])
+    return sorted((g.bounds()[1], g.bounds()[3]) for g in (line - section).decompose() if g.area() > 1e-6)
+
+
+def board_problems(printed):
+    """Turn the printed stand back over and check the board's place on it: two board ties, each wherever it sits in its
+    slots crossing bare board between the board's two sockets; the strap's slots past the end of the plug's moulding;
+    the board lying on plastic; and the board, its 7-pin plug and the moulding clear of the lidar."""
+    used = printed.rotate([180, 0, 0])
+    used = used.translate([0, 0, -used.bounding_box()[5]])
+    mid, top = used.slice(-2.5), used.slice(-0.3)
+    problems = []
+    bare = (BOARD_Y + J6_LEN, BOARD_END - J2_LEN)       # between the 7-pin socket and the micro-USB socket
+    if BOARD_TIES_X - TIE[0] / 2 < BOARD_W / 2 + 0.5:
+        problems.append(f'the board ties\' slots are under the board ({BOARD_W:g} mm wide)')
+    for sx in (-1, 1):
+        runs = open_runs(mid, sx * BOARD_TIES_X, PLATE[2] + 0.5, APRON[3] - 0.5)
+        if len(runs) != 2:
+            problems.append(f'{len(runs)} board-tie slots at x {sx * BOARD_TIES_X:g}, not 2')
+        for y0, y1 in runs:
+            if y0 < bare[0] - 1e-3 or y1 > bare[1] + 1e-3:
+                problems.append(f'a board tie misses bare board: its slot runs y {y0:.1f} to {y1:.1f}, the board is bare '
+                                f'from {bare[0]:.1f} to {bare[1]:.1f}')
+        runs = open_runs(mid, sx * STRAP_X, BOARD_END, APRON[3] - 0.5)
+        if len(runs) != 1:
+            problems.append(f'{len(runs)} strap slots at x {sx * STRAP_X:g}, not 1')
+        for y0, y1 in runs:
+            if y0 < MOULD_END:
+                problems.append(f'the strap lands on the plug\'s moulding: its slot starts at y {y0:.1f}, the moulding '
+                                f'ends at {MOULD_END:.1f}')
+            if y1 - y0 < STRAP_SIZE[0] + 0.6:
+                problems.append(f'the strap slot is {y1 - y0:.1f} mm long, too short for a {STRAP_SIZE[0]:g} mm strap')
+    footprint = CrossSection.square([BOARD_W, BOARD_L]).translate([-BOARD_W / 2, BOARD_Y])
+    if (footprint - top).area() > 0.5:
+        problems.append(f'the board overhangs the plastic by {(footprint - top).area():.1f} mm2')
+    hit = (board_solid() ^ lidar_keepout()).volume()
+    if hit > 1e-3:
+        problems.append(f'the board, its 7-pin plug or the moulding runs into the lidar ({hit:.1f} mm3)')
+    return problems
+
+
+def write_stl(m, name, expect, board=False):
     mesh = m.to_mesh()
     tm = trimesh.Trimesh(vertices=np.asarray(mesh.vert_properties)[:, :3], faces=np.asarray(mesh.tri_verts), process=True)
     size = tm.extents
-    problems = fit_problems(m)
+    problems = fit_problems(m) + (board_problems(m) if board else [])
+    if size[0] > BED or size[1] > BED:
+        problems.append(f'{size[0]:.0f} x {size[1]:.0f} mm is larger than the P1S\'s bed')
     if not tm.is_watertight:
         problems.append('not watertight')
     if len(tm.split(only_watertight=False)) != 1:
@@ -235,7 +351,7 @@ def main():
     thick = 5.0
     full = printable(stand(thick=thick))
     boss_h = FLOOR + NUT_T
-    write_stl(full, 'sweep-stand.stl', (PLATE[1] - PLATE[0], APRON[3] - PLATE[2], thick + boss_h))
+    write_stl(full, 'sweep-stand.stl', (PLATE[1] - PLATE[0], APRON[3] - PLATE[2], thick + boss_h), board=True)
     # the fit test is the plate's frame at the thickness under the screw heads, so the same screws test the same reach
     test = printable(stand(thick=UNDER_HEAD, apron=False, counterbore=False, lighten=True, channel=False))
     write_stl(test, 'sweep-fit-test.stl', (PLATE[1] - PLATE[0], PLATE[3] - PLATE[2], UNDER_HEAD + boss_h))
