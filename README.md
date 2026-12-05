@@ -22,7 +22,8 @@
   15 to 20 turns. During the countdown, get below the beam or out of the room.
 - **A second look.** Anything close to the lidar, usually you, hides part of the room. Sweep says how many degrees
   were blocked; move to the other side, tap Second look, and it combines the two. If the lidar turned a little in
-  between (the stand on its tripod screw, a tug on the cable), Sweep turns the second look back to fit the first.
+  between (the stand on its tripod screw, a tug on the cable), Sweep turns the second look back to fit the first; if
+  it turned too far for that (past about 4 degrees), the plan says the looks didn't line up, and you capture again.
 - **The plan.** Sweep keeps the surfaces that stayed put from turn to turn, fits straight lines to them and squares
   them up. It sorts the lines into walls, furniture standing in front of a wall, and things seen through a doorway,
   then joins the walls at their corners. Walls it had to infer are dashed. Openings (doorways, archways, glass) are

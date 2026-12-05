@@ -4,6 +4,8 @@
 //     turning on its one tripod screw, a tug on the cable). Each later look is turned to fit the first, by rotation
 //     only: within 4 degrees either way, in tenths, the turn that best matches the two looks' steady distances
 //     degree by degree. Where no turn clearly fits best (a round room, or too little that both looks saw), none is.
+//     Where the best fit is on the edge of the search, the lidar most likely turned further than that: the look is
+//     merged as it is, and the plan says so (unaligned), so the app can ask for the room to be captured again.
 //  1. Keep what's really there. Every degree of bearing gets one surface: the farthest one that at least 30% of a
 //     look's revolutions saw. A person who moved between looks, or a dog walking through, falls away; a wall seen in
 //     any look stays.
@@ -47,6 +49,7 @@ export const ALIGN = {
   step: 0.1, // degrees
   minMatched: 90, // degrees where both looks agree, at the best turn
   minCurve: 0.02, // how sharply the fit must worsen away from the best turn (score per degree squared; see fitTurn)
+  minEdgeGain: 0.008, // how much better than no turn a fit on the edge must score to say the looks didn't line up
 };
 
 // One look's steady surface per degree: the farthest cluster of distances that at least S.support of its turns saw,
@@ -98,8 +101,16 @@ function sampler(prof) {
 // then steadied with a parabola through the scores within a degree of it, whose curvature also says how clearly it
 // is the best. 0 when no turn clearly fits best.
 export function fitTurn(ref, other, correction = 1, S = SETTINGS, A = ALIGN) {
+  return lineUp(ref, other, correction, S, A).turn;
+}
+
+// fitTurn's working: { turn, edge }. edge is true when the best of the turns tried was one at the end of the search,
+// clearly better than none, so the true turn lies beyond it: the two looks didn't line up, and the look is merged as it
+// is.
+export function lineUp(ref, other, correction = 1, S = SETTINGS, A = ALIGN) {
+  const none = { turn: 0, edge: false };
   const P = steadyProfile(ref, correction, S);
-  if (P.length < A.minMatched) return 0;
+  if (P.length < A.minMatched) return none;
   const f = sampler(steadyProfile(other, correction, S));
   const steps = Math.round(A.range / A.step);
   const cost = [], matched = [];
@@ -116,8 +127,12 @@ export function fitTurn(ref, other, correction = 1, S = SETTINGS, A = ALIGN) {
   }
   let best = steps; // ties go to no turn
   cost.forEach((c, i) => { if (c < cost[best] - 1e-12) best = i; });
-  // the edge of the search isn't a clear best: the true turn may lie beyond it
-  if (best === 0 || best === cost.length - 1 || matched[best] < A.minMatched) return 0;
+  // The edge of the search isn't a clear best: the true turn may lie beyond it, so no turn is applied. If the edge also
+  // scores clearly better than no turn at all, the lidar turned further than the search reaches, and the plan says so.
+  // In the simulator, turns of 4.5 to 12 degrees scored 0.03 to 0.55 better there (at 20 degrees, where the best landed
+  // on an edge, 0.01 or more); a round room's flat scores land on an edge now and then by 0.004 at most.
+  if (best === 0 || best === cost.length - 1) return { turn: 0, edge: cost[steps] - cost[best] >= A.minEdgeGain };
+  if (matched[best] < A.minMatched) return none;
   // least-squares parabola y = a x² + b x + c through the scores within a degree of the best (x in degrees from it)
   const w = Math.round(1 / A.step);
   let n = 0, sx = 0, sx2 = 0, sx3 = 0, sx4 = 0, sy = 0, sxy = 0, sx2y = 0;
@@ -127,18 +142,20 @@ export function fitTurn(ref, other, correction = 1, S = SETTINGS, A = ALIGN) {
   }
   const det3 = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
   const M = [[sx4, sx3, sx2], [sx3, sx2, sx], [sx2, sx, n]], D = det3(M);
-  if (!D) return 0;
+  if (!D) return none;
   const a = det3([[sx2y, sx3, sx2], [sxy, sx2, sx], [sy, sx, n]]) / D;
   const b = det3([[sx4, sx2y, sx2], [sx3, sxy, sx], [sx2, sy, n]]) / D;
-  if (!(a >= A.minCurve)) return 0; // flat: a round room, or nothing to tell the turns apart
+  if (!(a >= A.minCurve)) return none; // flat: a round room, or nothing to tell the turns apart
   const vertex = (best - steps) * A.step + Math.max(-1, Math.min(1, -b / (2 * a)));
   const turn = Math.round(vertex / A.step) * A.step;
-  return Math.abs(turn) < A.step / 2 ? 0 : Math.round(turn * 10) / 10;
+  return { turn: Math.abs(turn) < A.step / 2 ? 0 : Math.round(turn * 10) / 10, edge: false };
 }
 
 // 1. One surface per degree.
 export function selectPoints(looks, correction = 1, S = SETTINGS) {
-  const turns = looks.map((look, li) => (li ? fitTurn(looks[0], look, correction, S) : 0));
+  const fits = looks.map((look, li) => (li ? lineUp(looks[0], look, correction, S) : { turn: 0, edge: false }));
+  const turns = fits.map(f => f.turn);
+  const unaligned = fits.flatMap((f, li) => (f.edge ? [li] : [])); // looks that turned too far to line up
   const bins = Array.from({ length: 360 }, () => []);
   looks.forEach((look, li) => {
     for (const p of lookPoints(look, correction)) {
@@ -188,7 +205,7 @@ export function selectPoints(looks, correction = 1, S = SETTINGS) {
   }
   kept.sort((p, q) => p.a - q.a);
   for (const p of kept) { p.x = p.r * Math.sin(p.a * DEG); p.y = p.r * Math.cos(p.a * DEG); }
-  return { kept, perLook, chosen, turns };
+  return { kept, perLook, chosen, turns, unaligned };
 }
 
 // Stretches of the bearing where something near the lidar blocked the view in the latest look and no look saw past it.
@@ -810,6 +827,7 @@ export function makePlan(looks, { correction = 1, straighten = true } = {}, S = 
   return {
     rotation,
     turns: sel.turns, // each look's turn to line it up with the first (degrees)
+    unaligned: sel.unaligned, // the looks (by index) that turned too far to line up with the first, merged as they are
     lidar: [0, 0],
     outline: poly,
     edges,

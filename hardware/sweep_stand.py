@@ -16,8 +16,12 @@ or M3), so the holes pass an M3 and the guide tries the kit's M2 and M3 before a
 There are two versions of the A1M8 underneath. Slamtec's 2020 revision, the one sold since, has a 3-pin and a 4-pin
 1.25 mm socket on an exposed board beside the motor (datasheet LD108 v3.0 Fig 5-2; kit manual LM108 v2.2), and its kit
 adapter is the STC-A0317-R03 Mark has. The original had one 7-pin socket under a cover on the long side, which is what
-the hidmic model shows. LIDAR picks the version; the plugs go in from below through an opening under the sockets either
-way, and a channel in the plate's top face carries the wires out from under the lidar to the apron.
+the hidmic model shows. LIDAR picks the version. The plugs go into the sockets from below, before the stand goes on.
+Slamtec's drawing puts the 2020's board 15 mm above the motor's end cap, and a PH1.25 plug stands 5.7 mm off its board,
+so the plugs' backs should end about 9 to 13 mm above the feet's ends, clear of the plate: the opening under the sockets
+is there in case a lidar's plugs sit lower (the guide's step 1.4 measures it). The wires curve down from the plugs into
+a groove in the plate's top face, which gives them a low path out from under the lidar, beneath the board's capacitor
+(about 8 to 11 mm up, beside the 4-pin socket), to the apron.
 
 The STLs are written upside down, the way they print: the plate's top face (the one the lidar stands on) on the
 build plate, so it comes out flat, and the nut slot's roof is a short bridge. Upside down means turned over (a
@@ -46,16 +50,18 @@ SOCKETS = {
              (-26.0, -21.8, -2.45, 7.7)],    # 4-pin, the scanner core
     '2014': [(-10.0, 10.5, 24.0, 30.0)],     # one 7-pin, from the hidmic model
 }[LIDAR]
-# the motor's own 2-pin plug, in its socket beside the 3-pin on the same board edge (Fig 5-2, to about 0.5 mm): it hangs
-# as low as the cable's plugs, so the opening takes it in too
+# the motor's own 2-pin plug, in its socket beside the 3-pin on the same board edge (Fig 5-2, to about 0.5 mm): if the
+# cable's plugs sit low enough to need the opening, so does this one, so the opening takes it in too
 MOTOR_PLUG = {'2020': [(-26.8, -22.9, -22.7, -14.8)], '2014': []}[LIDAR]
-OPEN_MARGIN = 2.5                  # opening round the sockets, so a plug can be pushed in and eased out
-# the wires leave the plugs downward, turn, and run in a channel in the plate's top face out to the apron
-CHANNEL = {'2020': (-28.5, -19.0), '2014': (-13.0, 13.5)}[LIDAR]   # x0, x1
+OPEN_MARGIN = 2.5                  # room round the sockets and plugs, should they sit low enough to reach the plate
+# the wires leave the plugs downward and curve down into a groove in the plate's top face, as wide as the opening
+# (x, see opening()), that runs from the opening out to the apron; past the lidar's edge it keeps a wall on its far side
 CHANNEL_DEPTH = 3.0                # leaves 2 mm of plate under the wires
+CHANNEL_WALL = 2.5                 # plastic beside the groove where it runs off the plate onto the apron
 
 # ---- screws: from below, into the bottom of the lidar's feet ----
-SCREW_CLEAR = 3.3                  # through hole: an M3 passes (it prints about 0.3 mm under), an M2.5 sits within 0.4
+SCREW_CLEAR = 3.4                  # through hole: prints about 3.1 to 3.2 mm with no hole compensation, so an M3 passes
+                                   # with 0.1 to 0.3 mm to spare, and an M2.5 sits within 0.4 mm
 SCREW_LEN = 6.0                    # 6 mm screws
 UNDER_HEAD = 2.5                   # plastic under each screw head: so each screw goes 3.5 mm into its foot
 HEAD_D = 7.4                       # counterbore, wide enough for an M3 washer (7 mm) as a spacer if a screw is long
@@ -66,7 +72,8 @@ NUT_AT = (-1.5, 0.0)               # under the turret, clear of the motor-side o
 TRIPOD_HOLE = 6.9                  # 1/4" (6.35 mm) screw, with room
 FLOOR = 1.4                        # plastic between the tripod and the nut: a 5.5 mm camera screw gets 4.1 mm of thread
 BOSS_D = 30.0
-LAYER = 0.2                        # the floor's first two layers over the slot are cut so nothing prints over air
+LAYER = 0.2                        # the floor's first two layers over the slot are cut so nothing prints over air; this is
+                                   # drawn for 0.2 mm layers: slice at 0.2 or finer, not coarser (at 0.24 the strip vanishes)
 
 # ---- the plate ----
 PLATE = (-50.0, 37.0, -36.0, 36.0)  # x0, x1, y0, y1 under the lidar
@@ -106,9 +113,15 @@ def opening():
 
 
 def stand(thick=5.0, apron=True, counterbore=True, lighten=False, channel=True):
+    ox0, ox1, oy0, oy1 = opening()
+    groove_end = APRON[2] + 24
     outline = rounded_rect(*PLATE, CORNER)
     if apron:
         outline = outline + rounded_rect(*APRON, CORNER)
+        if channel and ox0 - CHANNEL_WALL < APRON[0]:
+            # where the groove leaves the plate, it would hang out past the apron's edge: give it a wall to its end
+            outline = outline + rounded_rect(ox0 - CHANNEL_WALL, APRON[0] + CORNER, PLATE[3] - CORNER,
+                                             groove_end + CHANNEL_WALL, 2.0)
     body = outline.extrude(thick).translate([0, 0, -thick])
     nx, ny = NUT_AT
     boss_bottom = -thick - FLOOR - NUT_T
@@ -118,14 +131,12 @@ def stand(thick=5.0, apron=True, counterbore=True, lighten=False, channel=True):
         cut.append(cyl(x, y, SCREW_CLEAR, -thick - 1, 1))
         if counterbore:
             cut.append(cyl(x, y, HEAD_D, -thick - 1, -UNDER_HEAD))
-    # the plugs come up into the sockets through the plate
-    ox0, ox1, oy0, oy1 = opening()
+    # the opening under the sockets: room for the plugs, should they sit low enough to reach the plate
     cut.append(box(ox0, ox1, oy0, oy1, -thick - 1, 1))
     if channel:
-        # the wires turn out of the opening and run in the top face, out from under the lidar and onto the apron
-        cx0, cx1 = CHANNEL
+        # the wires' low path: along the top face from the opening, out from under the lidar and onto the apron
         z0 = -CHANNEL_DEPTH if CHANNEL_DEPTH < thick else -thick - 1
-        cut.append(box(cx0, cx1, oy0, (APRON[2] + 24) if apron else PLATE[3] + 1, z0, 1))
+        cut.append(box(ox0, ox1, oy0, groove_end if apron else PLATE[3] + 1, z0, 1))
     # the tripod screw: up through the floor, the nut, the plate, and on into the gap under the lidar
     cut.append(cyl(nx, ny, TRIPOD_HOLE, boss_bottom - 1, 1))
     # the nut slides in from the boss's side (-y) and sits over the hole

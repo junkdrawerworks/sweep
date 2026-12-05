@@ -137,7 +137,22 @@ test('a second look from a lidar turned 3 degrees either way is lined up with th
 test('looks from a lidar that didn’t turn are left as they are', async () => {
   for (const spec of SAMPLE_ROOMS) for (const seed of [3, 4, 9]) {
     const looks = await captureLooks(spec, { looks: 2, seconds: 3, seed });
-    assert.deepEqual(makePlan(looks).turns, [0, 0], `${spec.name}, seed ${seed}`);
+    const plan = makePlan(looks);
+    assert.deepEqual(plan.turns, [0, 0], `${spec.name}, seed ${seed}`);
+    assert.deepEqual(plan.unaligned, [], `${spec.name}, seed ${seed}: nothing to warn about`);
+  }
+});
+
+// Past the search (4 degrees either way) the best fit lands on its edge and is refused: the look is merged as it is,
+// and the plan says so, so the app can ask for the room to be captured again rather than show a wrong plan quietly.
+test('a second look from a lidar turned 6 degrees either way is not lined up, and the plan says so', async () => {
+  for (const spec of SAMPLE_ROOMS) for (const deg of [6, -6]) {
+    const looks = await captureLooks(spec, { looks: 2, seconds: 3, seed: 4 });
+    const moved = makePlan([looks[0], turned(looks[1], deg)]);
+    assert.deepEqual(moved.turns, [0, 0], `${spec.name}, ${deg}°: turns ${moved.turns}`);
+    assert.deepEqual(moved.unaligned, [1], `${spec.name}, ${deg}°: the second look should be reported as not lined up`);
+    const third = makePlan([looks[0], looks[1], turned(looks[1], deg)]);
+    assert.deepEqual(third.unaligned, [2], `${spec.name}, ${deg}°: only the third look turned`);
   }
 });
 
@@ -149,6 +164,10 @@ test('no turn is applied where none clearly fits best: a round room, or too litt
   };
   const r = await captureLooks(round, { looks: 2, seconds: 3, seed: 3 });
   assert.equal(fitTurn(r[0], turned(r[1], 1)), 0, 'a round room');
+  // with someone beside the lidar in each look, this one's flat scores land on the edge of the search (by 0.003): that
+  // says nothing about a turn, so no warning either
+  const rp = await captureLooks({ ...round, person: [{ d: 0.7, a: 200 }, { d: 0.7, a: 30 }] }, { looks: 2, seconds: 3, seed: 3 });
+  assert.deepEqual(makePlan(rp).unaligned, [], 'a round room’s flat fit is no reason to warn');
   const looks = await captureLooks(SAMPLE_ROOMS[0], { looks: 2, seconds: 3, seed: 3 });
   const glimpse = { ...looks[1], q2: looks[1].q2.map((d, i) => (looks[1].q6[i] < 60 * 64 ? d : 0)) }; // 60 degrees of it
   assert.equal(fitTurn(looks[0], turned(glimpse, 1)), 0, 'a second look that saw 60 degrees');
