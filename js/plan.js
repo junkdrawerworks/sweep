@@ -784,6 +784,9 @@ function readingOrder(runs) {
   return cw.slice(first).concat(cw.slice(0, first));
 }
 
+// The straight runs, in reading order, of an outline's edges: for a plan rebuilt from its drawing alone (js/shape.js).
+export function runsFromEdges(edges) { return readingOrder(runsOf(edges)); }
+
 export function makePlan(looks, { correction = 1, straighten = true } = {}, S = SETTINGS) {
   const sel = selectPoints(looks, correction, S);
   const kept = sel.kept;

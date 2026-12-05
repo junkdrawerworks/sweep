@@ -1,6 +1,6 @@
 // Drawing a plan as SVG (on screen, and for the image and drawing exports) and the live radar view on a canvas.
 
-import { bbox, norm, sub } from './geom.js';
+import { bbox, norm, sub, rotate } from './geom.js';
 import { fmtLength, fmtArea, fmtSize } from './units.js';
 
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -198,6 +198,43 @@ export function drawRadar(ctx, w, h, view) {
     }
   });
   ctx.globalAlpha = 1;
+  // the outline Sweep would draw from here: solid where seen, dashed where guessed, dotted across openings
+  const P = q => [cx + q[0] * s, cy - q[1] * s];
+  if (view.preview && !view.preview.rough) {
+    const back = q => P(rotate(q, -(view.preview.rotation || 0)));
+    ctx.lineJoin = 'round';
+    for (const run of view.preview.runs) {
+      for (const e of run.edges) {
+        const a = back(e.a), b = back(e.b);
+        ctx.strokeStyle = e.kind === 'opening' ? C.mark : e.kind === 'inferred' ? C.soft : C.ink;
+        ctx.lineWidth = e.kind === 'wall' ? 3 : 2;
+        ctx.globalAlpha = e.kind === 'wall' ? 0.7 : 0.85;
+        ctx.setLineDash(e.kind === 'inferred' ? [7, 6] : e.kind === 'opening' ? [2, 5] : []);
+        ctx.beginPath();
+        ctx.moveTo(a[0], a[1]);
+        ctx.lineTo(b[0], b[1]);
+        ctx.stroke();
+      }
+    }
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+  // Across: a line from the lidar square to each wall it measured
+  if (view.across) {
+    ctx.strokeStyle = C.ink;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 4]);
+    for (const k of ['front', 'right', 'back', 'left']) {
+      const w = view.across[k];
+      if (!w || !w.d) continue;
+      const foot = P([w.n[0] * w.d, w.n[1] * w.d]);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(foot[0], foot[1]);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
   // the lidar, front up
   ctx.fillStyle = C.ink;
   ctx.strokeStyle = C.paper;

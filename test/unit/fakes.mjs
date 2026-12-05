@@ -72,16 +72,30 @@ export class FakeCp2102 {
   stop() { clearInterval(this.clock); for (const w of this.waiting.splice(0)) w.reject(new DOMException('The device was disconnected.', 'NetworkError')); }
 }
 
-// navigator.usb with one device plugged in.
+// navigator.usb with one device plugged in. plug() is the adapter plugged in again after Chrome was allowed to use it:
+// Chrome fires 'connect' with the device.
 export function fakeUsb(device) {
-  const listeners = new Set();
+  const listeners = new Set(), connects = new Set();
   return {
     requested: [],
     async getDevices() { return []; },
     async requestDevice(opts) { this.requested.push(opts); return device; },
-    addEventListener(type, fn) { if (type === 'disconnect') listeners.add(fn); },
-    removeEventListener(type, fn) { listeners.delete(fn); },
+    addEventListener(type, fn) { if (type === 'disconnect') listeners.add(fn); if (type === 'connect') connects.add(fn); },
+    removeEventListener(type, fn) { listeners.delete(fn); connects.delete(fn); },
     unplug() { device.stop(); for (const fn of listeners) fn({ device }); },
+    plug(d = device) { for (const fn of connects) fn({ type: 'connect', device: d }); },
+  };
+}
+
+// navigator.serial with one port. plug() fires 'connect', whose target is the port, as Chrome's does.
+export function fakeSerial(port) {
+  const connects = new Set();
+  return {
+    async getPorts() { return []; },
+    async requestPort() { return port; },
+    addEventListener(type, fn) { if (type === 'connect') connects.add(fn); },
+    removeEventListener(type, fn) { connects.delete(fn); },
+    plug(p = port) { for (const fn of connects) fn({ type: 'connect', target: p }); },
   };
 }
 
@@ -113,4 +127,17 @@ export class FakeSerialPort {
   addEventListener(type, fn) { this.listeners.add(fn); }
   removeEventListener(type, fn) { this.listeners.delete(fn); }
   async close() { clearInterval(this.clock); this.options = null; }
+}
+
+// A stand-in AudioContext that writes each oscillator it starts into log, as "tone <Hz> at <time>".
+export function fakeAudio(log, { state = 'running' } = {}) {
+  return class {
+    constructor() { this.state = state; this.currentTime = 1; this.destination = {}; log.push('context'); }
+    resume() { this.state = 'running'; log.push('resume'); return Promise.resolve(); }
+    createOscillator() {
+      const o = { type: '', frequency: { value: 0 }, connect() {}, start(t) { log.push(`tone ${o.frequency.value} at ${t.toFixed(2)}`); }, stop() {} };
+      return o;
+    }
+    createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
+  };
 }

@@ -84,6 +84,12 @@ export function dxf(plan) {
   return L.join('\r\n') + '\r\n';
 }
 
+// A backup as a file to send from a phone: Android's share sheet takes plain text but not JSON, so it goes as .txt
+// (Restore reads either).
+export function backupFile(rooms, date = new Date()) {
+  return new File([backup(rooms)], `sweep-backup-${date.toISOString().slice(0, 10)}.txt`, { type: 'text/plain' });
+}
+
 export function backup(rooms) {
   return JSON.stringify({ sweep: 1, exported: new Date().toISOString(), rooms }, null, 1);
 }
@@ -93,7 +99,8 @@ export function readBackup(text) {
   let doc;
   try { doc = JSON.parse(text); } catch { throw new Error('That file isn’t a Sweep backup: it isn’t JSON.'); }
   if (!doc || doc.sweep !== 1 || !Array.isArray(doc.rooms)) throw new Error('That file isn’t a Sweep backup.');
-  const rooms = doc.rooms.filter(r => r && typeof r.id === 'string' && Array.isArray(r.looks) && r.looks.length);
+  // A room has what the lidar saw (looks) or, saved from a plan link, its drawing alone (shape).
+  const rooms = doc.rooms.filter(r => r && typeof r.id === 'string' && ((Array.isArray(r.looks) && r.looks.length) || (r.shape && Array.isArray(r.shape.pts))));
   if (!rooms.length) throw new Error('That backup has no rooms in it.');
   return rooms;
 }
