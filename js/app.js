@@ -1,13 +1,13 @@
 // Sweep: connect a lidar, look at a room, get a measured floor plan.
 
-import { Lidar } from './lidar.js';
+import { Lidar, healthCode } from './lidar.js';
 import { SerialTransport, Cp210xTransport, SimTransport, pickMethod, isAndroid, supports } from './transports.js';
 import { Revolutions, makeLook, encodeLook, decodeLook } from './capture.js';
-import { makePlan } from './plan.js';
+import { makePlan, SETTINGS as PLAN } from './plan.js';
 import { SimLidar, SAMPLE_ROOMS, simulateLooks } from './sim.js';
 import { planSvg, drawRadar, SCREEN } from './render.js';
 import { fmtLength, fmtArea, fmtSize, parseLength } from './units.js';
-import { loadSettings, saveSettings, listRooms, loadRoom, saveRoom, deleteRoom, newId } from './store.js';
+import { loadSettings, saveSettings, listRooms, loadRoom, saveRoom, saveIndex, deleteRoom, newId } from './store.js';
 import { imageBlob, drawingSvg, dxf, backup, readBackup, fileName, download } from './export.js';
 
 const $ = id => document.getElementById(id);
@@ -87,10 +87,11 @@ function thumb(outline) {
 function renderHome() {
   // A real lidar still connected keeps its place; a sample room left running doesn't stand in the way of a real one.
   const real = !!state.lidar && !state.demo;
-  $('support').innerHTML = real ? 'The lidar is still connected.' : supportText();
-  $('connect').disabled = !real && !pickMethod(settings.method);
+  $('support').innerHTML = connecting ? 'Connecting to the lidar…' : real ? 'The lidar is still connected.' : supportText();
+  $('connect').disabled = connecting || (!real && !pickMethod(settings.method));
   $('connect').hidden = single && !real;
-  $('connect').textContent = real ? 'Back to the lidar' : 'Connect lidar';
+  $('connect').textContent = connecting ? 'Connecting…' : real ? 'Back to the lidar' : 'Connect lidar';
+  $('demo').disabled = connecting;
   $('demo').textContent = state.lidar && state.demo ? 'Back to the sample room' : 'Try a sample room';
   const rooms = listRooms();
   const list = $('room-list');
@@ -109,7 +110,9 @@ function renderHome() {
   $('rooms-empty').hidden = rooms.length > 0;
   const total = rooms.reduce((s, r) => s + (r.area || 0), 0);
   $('rooms-total').hidden = rooms.length < 2;
-  $('rooms-total').textContent = `${plural(rooms.length, 'room', 'rooms')}, ${fmtArea(total, units())} in all`;
+  // The rooms' own floor areas, measured to the inside faces of their walls: not a house's square footage, which is
+  // measured to the outside walls and takes in the halls, stairs and walls themselves.
+  $('rooms-total').textContent = `${plural(rooms.length, 'room', 'rooms')}, ${fmtArea(total, units())} of floor inside the walls`;
 }
 
 let heroPlan = null;
@@ -128,13 +131,21 @@ function renderHero() {
 
 function explain(err) {
   const m = String(err && (err.message || err)) || '';
+  const code = m.match(/health error, code (0x[0-9A-F]+)/);
+  if (code) return `The lidar reports an internal error (code ${code[1]}), and a restart didn’t clear it. Unplug it for ten seconds and connect again. If it keeps coming back, the USB port may not give it enough power.`;
+  if (/Access denied/i.test(m) && isAndroid() && pickMethod(settings.method) === 'usb') return 'Android didn’t let Chrome use the adapter. Unplug it, plug it back in, tap Connect lidar and choose Allow when Android asks.';
   if (/no answer|did not start/.test(m)) return 'The port opened but the lidar didn’t answer. Check the cable between the lidar and its USB adapter is pushed in, then unplug the adapter, plug it back in and try again.';
   if (/Failed to open|already open|busy|Access denied/i.test(m)) return 'Chrome couldn’t open the port. Close anything else using it (the Arduino IDE’s serial monitor, another Sweep tab), then try again.';
   if (/claim/i.test(m)) return 'Android wouldn’t hand the adapter to Chrome. Unplug it, plug it back in, and try again.';
   return `Couldn’t connect: ${m}`;
 }
 
+// A connection being opened: a second one to the same adapter would take half its replies, and its failure would
+// close the adapter under the first.
+let connecting = false;
+
 async function connect() {
+  if (connecting) { toast('Still connecting to the lidar…'); return; }
   if (state.lidar && !state.demo) { show('scan'); return; }
   const method = pickMethod(settings.method);
   if (!method) { toast('This browser can’t reach USB devices.'); return; }
@@ -157,6 +168,33 @@ function startDemo() {
 }
 
 async function start(transport, demo, sampleName) {
+  connecting = true;
+  try { await openLidar(transport, demo, sampleName); } finally {
+    connecting = false;
+    if (document.body.dataset.screen === 'home') renderHome();
+  }
+}
+
+// While a real lidar is connected the screen stays on. The browser lets go of that whenever the page is hidden, so
+// it's asked for again when the page is back.
+let wake = null, waking = false;
+async function holdWake() {
+  if (wake || waking || !state.lidar || state.demo || !navigator.wakeLock || document.visibilityState === 'hidden') return;
+  waking = true;
+  try {
+    const w = await navigator.wakeLock.request('screen');
+    if (!state.lidar || state.demo) { w.release().catch(() => {}); return; } // disconnected meanwhile
+    wake = w;
+    w.addEventListener('release', () => { if (wake === w) wake = null; });
+  } catch { /* not allowed here: the screen may sleep */ } finally { waking = false; }
+}
+function dropWake() {
+  const w = wake;
+  wake = null;
+  if (w) w.release().catch(() => {});
+}
+
+async function openLidar(transport, demo, sampleName) {
   await stopLidar(true);
   state.demo = demo;
   state.sampleName = sampleName || null;
@@ -181,12 +219,15 @@ async function start(transport, demo, sampleName) {
   lidar.onNodes = nodes => state.revs.push(nodes);
   lidar.onClose = () => {
     state.lidar = null;
+    dropWake();
     cancelCapture();
     if (!demo) toast('The lidar was disconnected.');
     if (document.body.dataset.screen === 'scan') show('home');
+    if (document.body.dataset.screen === 'plan') renderPlan(); // no Second look, and back goes to Rooms
   };
   $('device-name').textContent = lidar.info.name;
   renderDevice();
+  holdWake();
   try {
     await lidar.startScan();
   } catch (err) {
@@ -200,15 +241,16 @@ async function stopLidar(quiet) {
   cancelCapture();
   const l = state.lidar;
   state.lidar = null;
+  dropWake();
   if (l) { l.onClose = null; try { await l.close(); } catch { /* gone */ } }
-  if (l && !quiet && !state.demo) toast('Disconnected. If the lidar keeps spinning, unplug it.');
+  if (l && !quiet && !state.demo) toast('Disconnected. This adapter may keep the motor spinning; it stops when you unplug the cable.');
 }
 
 function onRevolution(rev) {
   state.live.push(rev);
   if (state.live.length > 5) state.live.shift();
   const c = state.capture;
-  if (c && c.phase === 'look') c.revs.push(rev);
+  if (c && c.phase === 'look') { c.revs.push(rev); c.lastRev = Date.now(); }
 }
 
 const canSecondLook = () => !!state.lidar && !!state.room && state.session === state.room;
@@ -267,7 +309,7 @@ function renderDevice() {
     ['Firmware', l.info.firmware],
     ['Hardware', String(l.info.hardware)],
     ['Serial', l.info.serial],
-    ['Health', l.health ? `${l.health.text}${l.health.error ? `, code ${l.health.error}` : ''}` : '–'],
+    ['Health', l.health ? `${l.health.text}${l.health.error ? `, code ${healthCode(l.health)}` : ''}` : '–'],
     ['Standard scan', l.rate ? `${l.rate.standard.toLocaleString('en-US')} samples a second` : 'not reported'],
     ['Connection', l.t.label],
   ];
@@ -315,6 +357,12 @@ async function capture(second = false) {
     c.timer = setInterval(() => {
       const t = (Date.now() - c.started) / 1000;
       $('count-num').textContent = `${Math.min(t, settings.seconds).toFixed(1)}`;
+      // turns came, then stopped: the motor stalled, the lidar went into protection stop, or a plug came loose
+      if (c.revs.length && Date.now() - c.lastRev > 1500) {
+        cancelCapture();
+        toast('The lidar stopped sending its scan part-way through the look. Is it still spinning? Try Restart the lidar.', 7000);
+        return;
+      }
       if (t >= settings.seconds && c.revs.length >= 5) finishLook(c);
     }, 100);
   };
@@ -337,6 +385,10 @@ function finishLook(c) {
   $('countdown').hidden = true;
   setCaptureButton('Capture');
   const look = makeLook(c.revs, { hz: spinRate() });
+  // Nothing between 15 cm and 12 m (the lidar covered or boxed, a hand round it, nothing in reach): no room to draw.
+  let inRange = 0;
+  for (const d of look.q2) if (d / 4000 >= PLAN.minRange && d / 4000 <= PLAN.maxRange) inRange++;
+  if (inRange < 50) { toast('The lidar got nothing back between 15 cm and 12 m. Is something covering it?', 7000); return; }
   state.lidar?.t.hint?.('captured');
   if (c.second && canSecondLook()) {
     state.room.looks.push(look);
@@ -401,10 +453,9 @@ function renderPlan() {
     const b = document.createElement('button');
     b.type = 'button';
     b.setAttribute('aria-pressed', String(i === state.highlight));
-    const seen = run.len ? run.seen / run.len : 0;
     const bits = [];
     if (run.openings.length) bits.push(run.openings.length === 1 ? 'with an opening' : `with ${run.openings.length} openings`);
-    if (seen < 0.5) bits.push('mostly hidden from the lidar');
+    if (mostlyHidden(run)) bits.push('mostly hidden from the lidar');
     b.innerHTML = `<span><span>Wall ${i + 1}</span> <span class="sub"></span></span><span class="len"></span>`;
     b.querySelector('.sub').textContent = bits.join(', ');
     b.querySelector('.len').textContent = fmtLength(run.len, units());
@@ -477,6 +528,13 @@ function openRoom(id) {
 
 // ---------- calibrating against a tape ----------
 
+// The most a tape check may correct, on its own and with the corrections already set: a working A1 has been found
+// reading as much as 6 to 9% long, so this leaves room for that and still catches the wrong wall measured.
+const LIMIT = 0.15;
+// Less than half of the wall was seen; its length comes partly from the walls either side, so it can't check the lidar.
+const mostlyHidden = run => !run.len || run.seen / run.len < 0.5;
+const GUESSED = 'Sweep had to guess most of this wall. Check a wall it saw end to end.';
+
 let calRun = -1;
 function openCalibrate(i) {
   calRun = i;
@@ -484,7 +542,7 @@ function openCalibrate(i) {
   $('cal-h').textContent = `Check wall ${i + 1}`;
   $('cal-measured').textContent = fmtLength(run.len, units());
   $('cal-tape').value = '';
-  $('cal-result').textContent = '';
+  $('cal-result').textContent = mostlyHidden(run) ? GUESSED : '';
   $('cal-apply').disabled = true;
   $('calibrate').showModal();
   $('cal-tape').focus();
@@ -498,28 +556,40 @@ function calFactor() {
 }
 
 $('cal-tape').addEventListener('input', () => {
+  const say = (text, usable = false) => { $('cal-result').textContent = text; $('cal-apply').disabled = !usable; };
+  if (mostlyHidden(state.plan.runs[calRun])) { say(GUESSED); return; }
   const f = calFactor();
-  const out = $('cal-result');
-  if (!f) { out.textContent = 'Type a length like 12\' 4" or 3.76 m.'; $('cal-apply').disabled = true; return; }
+  if (!f) { say('Type a length like 12\' 4" or 3.76 m.'); return; }
   const pct = (f - 1) * 100;
-  if (Math.abs(pct) > 10) { out.textContent = 'That’s more than 10% off. Measure the same wall, corner to corner.'; $('cal-apply').disabled = true; return; }
-  out.textContent = Math.abs(pct) < 0.3
-    ? 'Within 0.3%: nothing to correct.'
-    : `Sweep reads ${Math.abs(pct).toFixed(1)}% ${pct > 0 ? 'short' : 'long'}. Use it, and every room gets that correction.`;
-  $('cal-apply').disabled = Math.abs(pct) < 0.3;
+  if (Math.abs(pct) > LIMIT * 100) { say('That’s more than 15% off. Measure the same wall, corner to corner.'); return; }
+  if (Math.abs(pct) < 0.3) { say('Within 0.3%: nothing to correct.'); return; }
+  // each check multiplies the correction already set, so the limit holds for the total too
+  if (Math.abs(settings.correction * f - 1) > LIMIT) { say('That would take the correction past 15% in all. Remove it in Settings, then check a long wall again.'); return; }
+  say(`Sweep reads ${Math.abs(pct).toFixed(1)}% ${pct > 0 ? 'short' : 'long'}. Use it, and every room gets that correction.`, true);
 });
 
 $('calibrate').addEventListener('close', () => {
-  if ($('calibrate').returnValue !== 'apply') return;
+  if ($('calibrate').returnValue !== 'apply' || $('cal-apply').disabled) return;
   const f = calFactor();
   if (!f) return;
   settings.correction = Math.round(settings.correction * f * 10000) / 10000;
-  store();
-  computePlan();
+  correctionChanged();
   renderPlan();
-  if (state.saved) persist();
   toast(`Distance correction set: ${correctionText()}.`);
 });
+
+// A new correction applies to every room: the one on screen, and each saved room's size and area on Rooms.
+function correctionChanged() {
+  store();
+  if (state.room) { computePlan(); if (state.saved) persist(); }
+  const rows = listRooms();
+  for (const row of rows) {
+    const rec = loadRoom(row.id);
+    if (!rec) continue;
+    try { Object.assign(row, summaryOf(makePlan(rec.looks.map(decodeLook), { correction: settings.correction, straighten: rec.straighten !== false }))); } catch { /* damaged: its old figures stay */ }
+  }
+  try { saveIndex(rows); } catch { /* storage full: the old figures stay */ }
+}
 
 function correctionText() {
   const pct = (settings.correction - 1) * 100;
@@ -534,14 +604,10 @@ async function setMotor(on) {
   await lidar.setMotor(on);
   $('motor').textContent = on ? 'Stop the motor' : 'Start the motor';
   if (!on) {
-    setTimeout(() => {
-      if (!state.lidar || state.lidar.motorOn) return;
-      const note = $('motor-note');
-      note.hidden = false;
-      note.textContent = spinRate() > 1
-        ? 'This adapter keeps the motor running whatever Sweep asks. That’s fine: Sweep works the same. Unplug the lidar to stop it.'
-        : 'Motor stopped. Capture starts it again.';
-    }, 2500);
+    // The scan stops first (see Lidar.setMotor), so no measurements come to tell whether the motor really stopped.
+    const note = $('motor-note');
+    note.hidden = false;
+    note.textContent = 'Scan stopped and motor switched off; Capture starts them again. This adapter may hold the motor on: if the top keeps spinning, that’s fine, and it stops when you unplug the cable.';
     return;
   }
   $('motor-note').hidden = true;
@@ -555,7 +621,7 @@ async function setMotor(on) {
 // ---------- wiring up ----------
 
 $('connect').addEventListener('click', connect);
-$('demo').addEventListener('click', () => { if (state.lidar && state.demo) show('scan'); else startDemo(); });
+$('demo').addEventListener('click', () => { if (connecting) return; if (state.lidar && state.demo) show('scan'); else startDemo(); });
 $('capture').addEventListener('click', () => capture(false));
 $('disconnect').addEventListener('click', async () => { await stopLidar(false); show('home'); });
 $('motor').addEventListener('click', () => setMotor(!state.lidar?.motorOn));
@@ -564,14 +630,16 @@ $('health-check').addEventListener('click', async () => {
   try { await state.lidar.refreshHealth(); renderDevice(); toast(`Health: ${state.lidar.health.text}`); } catch (err) { toast(explain(err), 6000); }
 });
 $('reset').addEventListener('click', async () => {
-  if (!state.lidar) return;
+  const l = state.lidar;
+  if (!l) return;
   toast('Restarting the lidar…');
   try {
-    await state.lidar.reset();
-    await state.lidar.setMotor(true);
-    await state.lidar.refreshHealth();
-    await state.lidar.startScan();
+    await l.reset();
+    await l.setMotor(true);
+    await l.refreshHealth();
     renderDevice();
+    if (l.health.status === 2) { toast(explain(new Error(`health error, code ${healthCode(l.health)}`)), 8000); return; }
+    await l.startScan();
     toast('Restarted.');
   } catch (err) { toast(explain(err), 6000); }
 });
@@ -672,9 +740,8 @@ $('set-countdown').addEventListener('change', e => { settings.countdown = +e.tar
 $('set-method').addEventListener('change', e => { settings.method = e.target.value; store(); refresh(); });
 $('reset-correction').addEventListener('click', () => {
   settings.correction = 1;
-  store();
+  correctionChanged();
   fillSettings();
-  if (state.room) { computePlan(); if (state.saved) persist(); }
   refresh();
 });
 $('backup').addEventListener('click', () => {
@@ -686,17 +753,20 @@ $('restore').addEventListener('change', async e => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  try {
-    const rooms = readBackup(await file.text());
-    let n = 0;
-    for (const rec of rooms) {
-      const plan = makePlan(rec.looks.map(decodeLook), { correction: settings.correction, straighten: rec.straighten !== false });
-      saveRoom(rec, summaryOf(plan));
-      n++;
-    }
-    toast(`Restored ${plural(n, 'room', 'rooms')}.`);
-    refresh();
-  } catch (err) { toast(err.message || 'Couldn’t read that backup.', 6000); }
+  let rooms;
+  try { rooms = readBackup(await file.text()); } catch (err) { toast(err.message || 'Couldn’t read that backup.', 6000); return; }
+  // Each room on its own: a damaged one is left out, and a full browser stops the restore where it is.
+  let n = 0, bad = 0, full = false;
+  for (const rec of rooms) {
+    let summary;
+    try { summary = summaryOf(makePlan(rec.looks.map(decodeLook), { correction: settings.correction, straighten: rec.straighten !== false })); } catch { bad++; continue; }
+    try { saveRoom(rec, summary); n++; } catch (err) { if (err.message === 'full') { full = true; break; } bad++; }
+  }
+  const damaged = bad ? ` ${plural(bad, 'room was', 'rooms were')} damaged and left out.` : '';
+  toast(full
+    ? `This browser’s storage filled up after ${n} of ${rooms.length} rooms. Delete some rooms, then restore again.${damaged}`
+    : `Restored ${plural(n, 'room', 'rooms')}.${damaged}`, full || bad ? 8000 : 3200);
+  refresh();
 });
 
 function refresh() {
@@ -712,6 +782,23 @@ addEventListener('resize', () => {
     if (document.body.dataset.screen === 'scan') sizeRadar();
     refresh();
   }, 150);
+});
+
+// Out of sight (the screen off, another app or tab), a real lidar stops scanning and its motor is switched off, so
+// it doesn't run on from the phone's battery with nobody watching. It starts again when Sweep is back.
+let paused = null;
+document.addEventListener('visibilitychange', async () => {
+  const l = state.lidar;
+  if (document.visibilityState === 'hidden') {
+    if (!l || state.demo || state.capture || !l.motorOn) return;
+    paused = l;
+    try { await l.setMotor(false); } catch { /* gone */ }
+    return;
+  }
+  holdWake();
+  const was = paused;
+  paused = null;
+  if (was && state.lidar === was && !was.motorOn) { try { await setMotor(true); } catch { /* gone */ } }
 });
 
 $('backup-field').hidden = single;

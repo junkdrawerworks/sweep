@@ -5,8 +5,9 @@ import { Revolutions, makeLook } from '../../js/capture.js';
 import { polygonArea, bbox, dist } from '../../js/geom.js';
 
 // Captures `looks` looks of `seconds` each, moving the simulated person between them, as the app does.
-export async function captureLooks(spec, { seconds = 3, looks = 1, seed = 7, rate = 6.2, chunk = 64, scanHeight } = {}) {
-  const sim = new SimLidar(spec, { seed, rate, chunk, scanHeight });
+// `noise` replaces the simulator's range noise (metres at a distance in metres).
+export async function captureLooks(spec, { seconds = 3, looks = 1, seed = 7, rate = 6.2, chunk = 64, scanHeight, noise } = {}) {
+  const sim = new SimLidar(spec, { seed, rate, chunk, scanHeight, noise });
   const parser = new Parser();
   sim.connect(b => parser.push(b));
   const out = [];

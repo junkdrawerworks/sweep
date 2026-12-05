@@ -43,9 +43,9 @@ test('WebUSB: Sweep sets the CP2102 up the way Silicon Labs documents (AN571)', 
       [0x00, 0x0001, null], // IFC_ENABLE: on
       [0x1e, 0, [0x00, 0xc2, 0x01, 0x00]], // SET_BAUDRATE: 115200, little-endian
       [0x03, 0x0800, null], // SET_LINE_CTL: 8 data bits, no parity, 1 stop bit
+      [0x12, 0x000f, null], // PURGE: both directions (before SET_FLOW, which a CP2102N's PURGE would clear)
       [0x07, 0x0300, null], // SET_MHS: DTR and RTS both off (masks set)
       [0x13, 0, Array(16).fill(0)], // SET_FLOW: no handshaking
-      [0x12, 0x000f, null], // PURGE: both directions
     ]);
     // Then Lidar.open() turns the motor on: DTR off.
     assert.deepEqual(seq[6], [0x07, 0x0100, null]);

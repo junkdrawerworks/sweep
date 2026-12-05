@@ -1,5 +1,9 @@
 // From looks to a floor plan.
 //
+//  0. Line the looks up. Every look is from the same spot, but the lidar can turn a little between them (the stand
+//     turning on its one tripod screw, a tug on the cable). Each later look is turned to fit the first, by rotation
+//     only: within 3 degrees either way, in tenths, the turn that best matches the two looks' steady distances
+//     degree by degree. Where no turn clearly fits best (a round room, or too little that both looks saw), none is.
 //  1. Keep what's really there. Every degree of bearing gets one surface: the farthest one that at least 30% of a
 //     look's revolutions saw. A person who moved between looks, or a dog walking through, falls away; a wall seen in
 //     any look stays.
@@ -35,13 +39,110 @@ export const SETTINGS = {
 const median = a => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const quantile = (a, q) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.max(0, Math.floor(q * (s.length - 1))))]; };
 
+// 0. Lining the looks up.
+export const ALIGN = {
+  range: 3, // degrees either way
+  step: 0.1, // degrees
+  minMatched: 90, // degrees where both looks agree, at the best turn
+  minCurve: 0.02, // how sharply the fit must worsen away from the best turn (score per degree squared; see fitTurn)
+};
+
+// One look's steady surface per degree: the farthest cluster of distances that at least S.support of its turns saw,
+// as the mean bearing and mean distance of those measurements, in bearing order.
+function steadyProfile(look, correction, S) {
+  const bins = Array.from({ length: 360 }, () => []);
+  for (const p of lookPoints(look, correction)) {
+    if (p.r >= S.minRange && p.r <= S.maxRange) bins[Math.floor(p.a) % 360].push(p);
+  }
+  const revs = Math.max(1, look.revs);
+  const out = [];
+  for (const arr of bins) {
+    arr.sort((p, q) => p.r - q.r);
+    let best = null, cur = [];
+    const close = () => { if (cur.length >= 3 && new Set(cur.map(p => p.rev)).size / revs >= S.support) best = cur; };
+    for (let i = 0; i < arr.length; i++) {
+      if (i && arr[i].r - arr[i - 1].r > Math.max(0.05, 0.04 * arr[i - 1].r)) { close(); cur = []; }
+      cur.push(arr[i]);
+    }
+    close();
+    if (best) out.push({ a: best.reduce((s, p) => s + p.a, 0) / best.length, r: best.reduce((s, p) => s + p.r, 0) / best.length });
+  }
+  return out;
+}
+
+// A profile's distance at any bearing, read along the straight line between its neighbouring degrees; NaN in a gap
+// or across a jump in range.
+function sampler(prof) {
+  const at = new Int16Array(360).fill(-1);
+  prof.forEach((p, i) => { at[Math.floor(p.a) % 360] = i; });
+  const n = prof.length;
+  return x => {
+    x = wrap360(x);
+    const b = Math.floor(x) % 360;
+    let i = at[b];
+    if (i < 0 || prof[i].a > x) i = at[(b + 359) % 360];
+    if (i < 0 || n < 2) return NaN;
+    const p = prof[i], q = prof[(i + 1) % n];
+    const gap = wrap360(q.a - p.a), t = wrap360(x - p.a);
+    if (gap <= 0 || gap > 2 || t > gap) return NaN;
+    if (Math.abs(q.r - p.r) > Math.max(0.1, 0.07 * Math.max(p.r, q.r))) return NaN;
+    return p.r + ((q.r - p.r) * t) / gap;
+  };
+}
+
+// The turn (degrees) that lines look `other` up with look `ref`: subtract it from the other look's bearings. Each of
+// ref's degrees scores its squared difference from the other look turned, in units of a few times the noise, capped
+// at 1 so a person standing in a different place in each look counts no more than a gap. The best of the tenths is
+// then steadied with a parabola through the scores within a degree of it, whose curvature also says how clearly it
+// is the best. 0 when no turn clearly fits best.
+export function fitTurn(ref, other, correction = 1, S = SETTINGS, A = ALIGN) {
+  const P = steadyProfile(ref, correction, S);
+  if (P.length < A.minMatched) return 0;
+  const f = sampler(steadyProfile(other, correction, S));
+  const steps = Math.round(A.range / A.step);
+  const cost = [], matched = [];
+  for (let k = -steps; k <= steps; k++) {
+    let c = 0, m = 0;
+    for (const p of P) {
+      const r = f(p.a + k * A.step);
+      const e = Number.isNaN(r) ? 1 : ((r - p.r) / Math.max(0.05, 0.02 * p.r)) ** 2;
+      if (e < 1) m++;
+      c += Math.min(1, e);
+    }
+    cost.push(c / P.length);
+    matched.push(m);
+  }
+  let best = steps; // ties go to no turn
+  cost.forEach((c, i) => { if (c < cost[best] - 1e-12) best = i; });
+  // the edge of the search isn't a clear best: the true turn may lie beyond it
+  if (best === 0 || best === cost.length - 1 || matched[best] < A.minMatched) return 0;
+  // least-squares parabola y = a x² + b x + c through the scores within a degree of the best (x in degrees from it)
+  const w = Math.round(1 / A.step);
+  let n = 0, sx = 0, sx2 = 0, sx3 = 0, sx4 = 0, sy = 0, sxy = 0, sx2y = 0;
+  for (let i = Math.max(0, best - w); i <= Math.min(cost.length - 1, best + w); i++) {
+    const x = (i - best) * A.step, y = cost[i];
+    n++; sx += x; sx2 += x * x; sx3 += x ** 3; sx4 += x ** 4; sy += y; sxy += x * y; sx2y += x * x * y;
+  }
+  const det3 = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const M = [[sx4, sx3, sx2], [sx3, sx2, sx], [sx2, sx, n]], D = det3(M);
+  if (!D) return 0;
+  const a = det3([[sx2y, sx3, sx2], [sxy, sx2, sx], [sy, sx, n]]) / D;
+  const b = det3([[sx4, sx2y, sx2], [sx3, sxy, sx], [sx2, sy, n]]) / D;
+  if (!(a >= A.minCurve)) return 0; // flat: a round room, or nothing to tell the turns apart
+  const vertex = (best - steps) * A.step + Math.max(-1, Math.min(1, -b / (2 * a)));
+  const turn = Math.round(vertex / A.step) * A.step;
+  return Math.abs(turn) < A.step / 2 ? 0 : Math.round(turn * 10) / 10;
+}
+
 // 1. One surface per degree.
 export function selectPoints(looks, correction = 1, S = SETTINGS) {
+  const turns = looks.map((look, li) => (li ? fitTurn(looks[0], look, correction, S) : 0));
   const bins = Array.from({ length: 360 }, () => []);
   looks.forEach((look, li) => {
     for (const p of lookPoints(look, correction)) {
       if (p.r < S.minRange || p.r > S.maxRange) continue;
-      bins[Math.floor(p.a) % 360].push({ a: p.a, r: p.r, look: li, rev: p.rev });
+      const a = turns[li] ? wrap360(p.a - turns[li]) : p.a;
+      bins[Math.floor(a) % 360].push({ a, r: p.r, look: li, rev: p.rev });
     }
   });
   const revs = looks.map(l => Math.max(1, l.revs));
@@ -85,7 +186,7 @@ export function selectPoints(looks, correction = 1, S = SETTINGS) {
   }
   kept.sort((p, q) => p.a - q.a);
   for (const p of kept) { p.x = p.r * Math.sin(p.a * DEG); p.y = p.r * Math.cos(p.a * DEG); }
-  return { kept, perLook, chosen };
+  return { kept, perLook, chosen, turns };
 }
 
 // Stretches of the bearing where something near the lidar blocked the view in the latest look and no look saw past it.
@@ -162,6 +263,11 @@ function fitsOneLine(points) {
   return f.rms <= 0.5 * tol && quantile(res, 0.95) <= tol;
 }
 
+// How far apart two neighbouring kept points must be to break a run: 7% of the range. Neighbours come from different
+// turns, so their difference carries the A1's noise 1.4 times over; at the datasheet's 1% of the distance, a smaller
+// figure broke straight walls into steps.
+const jump = (p, q) => Math.max(0.1, 0.07 * Math.max(p.r, q.r));
+
 export function pieces(kept) {
   if (kept.length < 2) return [];
   // break where the bearing skips or the range jumps
@@ -170,14 +276,14 @@ export function pieces(kept) {
   for (let i = 1; i < kept.length; i++) {
     const p = kept[i - 1], q = kept[i];
     const gap = Math.hypot(q.x - p.x, q.y - p.y);
-    if (q.a - p.a > 3 || gap > Math.max(0.1, 0.035 * Math.max(p.r, q.r))) { runs.push(cur); cur = []; }
+    if (q.a - p.a > 3 || gap > jump(p, q)) { runs.push(cur); cur = []; }
     cur.push(q);
   }
   runs.push(cur);
   if (runs.length > 1) { // the last run may carry on across 0 degrees into the first
     const p = runs[runs.length - 1].at(-1), q = runs[0][0];
     const gap = Math.hypot(q.x - p.x, q.y - p.y);
-    if (q.a + 360 - p.a <= 3 && gap <= Math.max(0.1, 0.035 * Math.max(p.r, q.r))) runs[0] = runs.pop().concat(runs[0]);
+    if (q.a + 360 - p.a <= 3 && gap <= jump(p, q)) runs[0] = runs.pop().concat(runs[0]);
   }
   const out = [];
   for (const run of runs) {
@@ -701,6 +807,7 @@ export function makePlan(looks, { correction = 1, straighten = true } = {}, S = 
   const objects = sorted.objects.map(o => objectShape(o, straighten && !rough)).filter(Boolean);
   return {
     rotation,
+    turns: sel.turns, // each look's turn to line it up with the first (degrees)
     lidar: [0, 0],
     outline: poly,
     edges,

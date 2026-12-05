@@ -42,7 +42,9 @@ const until = async (page, fn, ms = 10000) => page.waitForFunction(fn, null, { t
 const screen = id => `document.body.dataset.screen === '${id}'`;
 
 // Starts the sample room `i` (0 living room, 1 kitchen, 2 bedroom) from the home screen and waits for it to spin.
+// A sample room still running is disconnected first: with one running, Try a sample room goes back to it.
 async function sample(page, i) {
+  if (await page.evaluate(() => !!window.sweep.state.lidar)) await disconnect(page);
   await page.evaluate(n => { window.sweep.state.sample = n; }, i);
   await page.click('#demo');
   await until(page, () => { const s = window.sweep.state; return s.lidar && s.lidar.scanning && s.revs && s.revs.hz > 5; });
@@ -56,6 +58,13 @@ async function measure(page, name) {
   await until(page, () => document.body.dataset.screen === 'plan' && document.getElementById('looks').textContent.startsWith('2 looks'));
   await page.fill('#room-name', name);
   await page.locator('#room-name').dispatchEvent('change');
+}
+
+// From the home screen: back to the running sample room, then Disconnect.
+async function disconnect(page) {
+  await page.click('#demo');
+  await page.click('#disconnect');
+  await until(page, screen('home'));
 }
 
 async function home(page) {
@@ -96,9 +105,7 @@ let planSvgForCard, sizeText, areaText;
   await measure(page, 'Bedroom');
   await page.click('#save');
   await home(page);
-  await page.click('#connect'); // back to the lidar, to disconnect it
-  await page.click('#disconnect');
-  await until(page, screen('home'));
+  await disconnect(page);
   await page.waitForFunction(() => !document.getElementById('toast').classList.contains('show'), null, { timeout: 8000 });
   await page.evaluate(() => document.querySelector('.rooms').scrollIntoView({ block: 'start' }));
   await page.waitForTimeout(200);

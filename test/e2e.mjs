@@ -115,12 +115,13 @@ check(details['Standard scan'] === '2,000 samples a second' && details.Connectio
 check(await page.evaluate(() => { const c = document.getElementById('radar'); return c.width > 300 && c.height > 300; }), 'the live view is drawn');
 check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the live view fits a phone');
 
-// The motor stops and starts.
+// The motor stops and starts. (The scan stops first, so the button flips once that's done.)
 await page.click('#motor');
-check((await text('#motor')) === 'Start the motor', 'motor button flips');
+await until(async () => (await text('#motor')) === 'Start the motor', 3000, 'motor button flips');
+checks++;
 await until(async () => (await text('#spin')) === 'Stopped', 4000, 'turns a second should read Stopped');
 await until(() => page.locator('#motor-note').isVisible(), 4000, 'a note after stopping the motor');
-check((await text('#motor-note')) === 'Motor stopped. Capture starts it again.', 'motor note');
+check((await text('#motor-note')) === 'Scan stopped and motor switched off; Capture starts them again. This adapter may hold the motor on: if the top keeps spinning, that’s fine, and it stops when you unplug the cable.', `motor note: ${await text('#motor-note')}`);
 await page.click('#motor');
 await until(async () => parseFloat(await text('#spin')) > 5, 4000, 'the motor should spin up again');
 
@@ -276,11 +277,12 @@ for (const method of ['usb', 'serial']) {
   check(conn === (method === 'usb' ? 'USB, CP2102 driven by Sweep' : 'USB serial, CP2102'), `${method}: connection reads ${conn}`);
   if (method === 'usb') {
     const reqs = await p.evaluate(() => window.fakeDevice.requests.map(r => r.request));
-    check(JSON.stringify(reqs.slice(0, 6)) === JSON.stringify([0x00, 0x1e, 0x03, 0x07, 0x13, 0x12]), `usb: CP2102 setup ${reqs}`);
+    check(JSON.stringify(reqs.slice(0, 6)) === JSON.stringify([0x00, 0x1e, 0x03, 0x12, 0x07, 0x13]), `usb: CP2102 setup ${reqs}`);
   }
-  await p.click('#motor');
-  if (method === 'usb') check(await p.evaluate(() => window.fakeDevice.dtr) === true, 'usb: Stop the motor sets DTR');
-  else check(await p.evaluate(() => window.fakeDevice.signals.at(-1).dataTerminalReady) === true, 'serial: Stop the motor sets DTR');
+  await p.click('#motor'); // STOP to the lidar, then DTR
+  if (method === 'usb') await until(() => p.evaluate(() => window.fakeDevice.dtr === true), 3000, 'usb: Stop the motor sets DTR');
+  else await until(() => p.evaluate(() => window.fakeDevice.signals.at(-1)?.dataTerminalReady === true), 3000, 'serial: Stop the motor sets DTR');
+  checks++;
   await p.click('#capture'); // starts the motor again, then looks
   await until(async () => (await p.evaluate(() => document.body.dataset.screen)) === 'plan', 9000, `${method}: capture should end on the plan`);
   const s = inches(await p.locator('#size').innerText());

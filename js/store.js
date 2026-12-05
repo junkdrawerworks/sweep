@@ -43,13 +43,22 @@ export function listRooms() {
 
 export function loadRoom(id) { return read(ROOM(id), null); }
 
-// The full room goes under its own key; the list keeps a summary for the home screen.
+// The full room goes under its own key; the list keeps a summary for the home screen. If the list can't be written,
+// the room goes back to what it was, so no room is left in storage that Rooms can't show, back up or delete.
 export function saveRoom(room, summary) {
+  let before = null;
+  try { before = localStorage.getItem(ROOM(room.id)); } catch { /* fine */ }
   write(ROOM(room.id), room);
   const list = listRooms().filter(r => r.id !== room.id);
   list.unshift({ id: room.id, name: room.name, updated: room.updated, ...summary });
-  write(INDEX, list);
+  try { write(INDEX, list); } catch (err) {
+    try { if (before === null) localStorage.removeItem(ROOM(room.id)); else localStorage.setItem(ROOM(room.id), before); } catch { /* fine */ }
+    throw err;
+  }
 }
+
+// The list of rooms as given, in its order (saveRoom moves a room to the top).
+export function saveIndex(list) { write(INDEX, list); }
 
 export function deleteRoom(id) {
   try { localStorage.removeItem(ROOM(id)); } catch { /* fine */ }

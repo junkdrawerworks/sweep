@@ -146,9 +146,10 @@ export class Cp210xTransport {
     await this.ctrl(REQ.IFC_ENABLE, 0x0001);
     await this.ctrl(REQ.SET_BAUDRATE, 0, baud.buffer);
     await this.ctrl(REQ.SET_LINE_CTL, 0x0800); // 8 data bits, no parity, 1 stop bit
+    // PURGE before SET_FLOW: on a CP2102N, AN571 says PURGE also clears what SET_FLOW set.
+    await this.ctrl(REQ.PURGE, 0x000f);
     await this.ctrl(REQ.SET_MHS, this.mhs());
     await this.ctrl(REQ.SET_FLOW, 0, this.flow());
-    await this.ctrl(REQ.PURGE, 0x000f);
     this.gone = e => { if (e.device === d) this.finish(new Error('unplugged')); };
     navigator.usb.addEventListener('disconnect', this.gone);
     this.loop();

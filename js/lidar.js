@@ -2,11 +2,15 @@
 // A transport has open(), write(bytes), setDTR(on), close(), and calls onData(bytes) and onClose(err).
 //
 // The motor: on the A1's own USB adapter, DTR switches the motor. DTR off lets it spin; DTR on stops it, which is
-// what Slamtec's SDK does for the A1. Some adapters tie the motor on regardless, so Sweep never relies on stopping it.
+// what Slamtec's SDK does for the A1. Slamtec's manual says some versions of that adapter hold the motor on whatever
+// DTR says, so Sweep never relies on stopping it.
 
 import { CMD, TYPE, LENGTH, Parser, command, parseInfo, parseHealth, parseSampleRate } from './protocol.js';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
+
+// A health report's error code as Slamtec writes them, e.g. 0x8002.
+export const healthCode = h => `0x${(h?.error || 0).toString(16).toUpperCase().padStart(4, '0')}`;
 
 function timeout(promise, ms, what) {
   let t;
@@ -59,6 +63,14 @@ export class Lidar {
     await wait(30);
     this.info = parseInfo(await this.askTwice(CMD.GET_INFO, TYPE.INFO, LENGTH.INFO));
     this.health = parseHealth(await this.askTwice(CMD.GET_HEALTH, TYPE.HEALTH, LENGTH.HEALTH));
+    if (this.health.status === 2) {
+      // Error is Slamtec's protection stop: the lidar ignores SCAN until it's reset (protocol LR001, GET_HEALTH and
+      // RESET). A reset reboots the scan core; if the error is still there, the lidar itself has a fault.
+      await this.reset();
+      await this.setMotor(true);
+      this.health = parseHealth(await this.askTwice(CMD.GET_HEALTH, TYPE.HEALTH, LENGTH.HEALTH));
+      if (this.health.status === 2) throw new Error(`health error, code ${healthCode(this.health)}`);
+    }
     try {
       this.rate = parseSampleRate(await this.ask(CMD.GET_SAMPLERATE, TYPE.SAMPLERATE, LENGTH.SAMPLERATE));
     } catch { this.rate = null; } // older firmware doesn't know this one
@@ -99,7 +111,10 @@ export class Lidar {
     this.parser.reset('reset');
   }
 
+  // Stopping the motor stops the scan first, as Slamtec's SDK does: the A1 counts a scanner that slows down mid-scan
+  // as a fault and goes into protection stop.
   async setMotor(on) {
+    if (!on && this.scanning) await this.stop();
     await this.t.setDTR(!on);
     this.motorOn = on;
   }

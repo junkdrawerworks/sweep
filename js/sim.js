@@ -173,6 +173,9 @@ export class SimLidar {
     this.rand = rng(opts.seed ?? 1);
     this.rate = opts.rate ?? 6.2; // revolutions per second
     this.sps = opts.sps ?? 2000; // samples per second, standard scan
+    // range noise (metres, one standard deviation) at a distance: about 2 mm plus 0.4% by default; the datasheet's
+    // worst is 1% of the distance
+    this.noise = opts.noise ?? (d => 0.002 + 0.004 * d);
     this.motor = true;
     this.spunUpAt = 0;
     this.scanning = false;
@@ -258,7 +261,7 @@ export class SimLidar {
     if (inc > 62) drop += 0.85 * ((inc - 62) / 28) ** 2;
     if (hit.t > 7) drop += 0.25;
     if (R() < drop) return [0, 0];
-    const r = hit.t + R.normal() * (0.002 + 0.004 * hit.t);
+    const r = hit.t + R.normal() * this.noise(hit.t);
     const q = Math.max(1, Math.min(63, Math.round(47 * hit.refl * (1 - hit.t / 14) * Math.cos(inc * DEG) ** 0.3)));
     return [q, Math.max(0, r)];
   }

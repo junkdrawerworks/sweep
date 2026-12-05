@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SAMPLE_ROOMS } from '../../js/sim.js';
-import { makePlan } from '../../js/plan.js';
+import { makePlan, fitTurn } from '../../js/plan.js';
 import { planSvg } from '../../js/render.js';
 import { fmtLength } from '../../js/units.js';
 import { captureLooks, truth } from './helpers.mjs';
@@ -93,4 +93,50 @@ test('the drawing labels every wall with its length, and has no NaN in it', asyn
     }
     assert.equal((svg.match(/ opening</g) || []).length, plan.openings.length);
   }
+});
+
+// Range noise at the datasheet's figure: neighbouring points come from different turns, so their difference carries
+// the noise 1.4 times over. A range-jump threshold of 3.5% broke this wall into steps (4.31 + 0.05 + 0.63 m).
+test('a 4.9 m wall seen with range noise of 1% of the distance stays one wall', async () => {
+  const spec = SAMPLE_ROOMS[1]; // the kitchen: its left wall is 4.9 m, with a glass door in it
+  const plan = makePlan(await captureLooks(spec, { looks: 2, seconds: 3, seed: 3, noise: d => 0.01 * d }));
+  const lens = plan.runs.map(r => r.len.toFixed(2)).join(', ');
+  assert.equal(plan.rough, false);
+  assert.equal(plan.runs.length, truth(spec).walls.length, `walls: ${lens}`);
+  assert.ok(plan.runs.some(r => Math.abs(r.len - 4.9) < 0.02), `no 4.90 m wall among ${lens}`);
+});
+
+// The lidar turned between looks (the stand on its one tripod screw, a tug on the cable): its bearings all shift.
+const turned = (look, deg) => ({ ...look, q6: look.q6.map(v => (v + Math.round(deg * 64) + 360 * 64) % (360 * 64)) });
+
+test('a second look from a lidar turned 1 degree is lined up with the first', async () => {
+  for (const spec of SAMPLE_ROOMS) {
+    const looks = await captureLooks(spec, { looks: 2, seconds: 3, seed: 3 });
+    const still = makePlan(looks), moved = makePlan([looks[0], turned(looks[1], 1)]);
+    assert.deepEqual(moved.turns, [0, 1], `${spec.name}: turns ${moved.turns}`);
+    near(moved.box.w, still.box.w, 0.01, `${spec.name} width`);
+    near(moved.box.h, still.box.h, 0.01, `${spec.name} depth`);
+    assert.equal(moved.runs.length, still.runs.length, `${spec.name}: number of walls`);
+    moved.runs.forEach((r, i) => near(r.len, still.runs[i].len, 0.01, `${spec.name} wall ${i + 1}`));
+  }
+});
+
+test('looks from a lidar that didn’t turn are left as they are', async () => {
+  for (const spec of SAMPLE_ROOMS) for (const seed of [3, 4, 9]) {
+    const looks = await captureLooks(spec, { looks: 2, seconds: 3, seed });
+    assert.deepEqual(makePlan(looks).turns, [0, 0], `${spec.name}, seed ${seed}`);
+  }
+});
+
+test('no turn is applied where none clearly fits best: a round room, or too little seen by both looks', async () => {
+  const round = {
+    id: 'round', name: 'Round room', openings: [], objects: [], person: [],
+    outline: Array.from({ length: 72 }, (_, i) => [2.5 + 2.2 * Math.cos(i * 5 * Math.PI / 180), 2.5 + 2.2 * Math.sin(i * 5 * Math.PI / 180)]),
+    scanner: { x: 2.5, y: 2.5, heading: 0 },
+  };
+  const r = await captureLooks(round, { looks: 2, seconds: 3, seed: 3 });
+  assert.equal(fitTurn(r[0], turned(r[1], 1)), 0, 'a round room');
+  const looks = await captureLooks(SAMPLE_ROOMS[0], { looks: 2, seconds: 3, seed: 3 });
+  const glimpse = { ...looks[1], q2: looks[1].q2.map((d, i) => (looks[1].q6[i] < 60 * 64 ? d : 0)) }; // 60 degrees of it
+  assert.equal(fitTurn(looks[0], turned(glimpse, 1)), 0, 'a second look that saw 60 degrees');
 });
