@@ -172,3 +172,47 @@ test('no turn is applied where none clearly fits best: a round room, or too litt
   const glimpse = { ...looks[1], q2: looks[1].q2.map((d, i) => (looks[1].q6[i] < 60 * 64 ? d : 0)) }; // 60 degrees of it
   assert.equal(fitTurn(looks[0], turned(glimpse, 1)), 0, 'a second look that saw 60 degrees');
 });
+
+// Mark's living room, Dec 17: the dresser wall's far end came back in only a few turns, too few to count as steady,
+// and the wall was drawn 12' 4" for 14' 8". Returns on a wall's own line carry it on to where they stop.
+test('a wall whose far end comes back in few turns is carried on to where its returns stop, and no further', async () => {
+  const { makeLook } = await import('../../js/capture.js');
+  const { rng } = await import('../../js/geom.js');
+  const R = rng(17);
+  // a room around the lidar: east wall x = 1.85 from y = -4.5 to 3.1, then a hall opening to the north wall at 5.5
+  const walls = [
+    [[1.85, -4.5], [1.85, 3.1]], [[1.85, 3.1], [3.5, 3.1]], [[3.5, 3.1], [3.5, 5.5]], [[3.5, 5.5], [-4.8, 5.5]],
+    [[-4.8, 5.5], [-4.8, -4.5]], [[-4.8, -4.5], [1.85, -4.5]],
+  ];
+  const cast = deg => {
+    const u = [Math.sin(deg * Math.PI / 180), Math.cos(deg * Math.PI / 180)];
+    let best = Infinity, hit = null;
+    for (const [a, b] of walls) {
+      const e = [b[0] - a[0], b[1] - a[1]], den = u[0] * e[1] - u[1] * e[0];
+      if (Math.abs(den) < 1e-9) continue;
+      const t = (a[0] * e[1] - a[1] * e[0]) / den, s = (a[0] * u[1] - a[1] * u[0]) / den;
+      if (t > 0.1 && s >= 0 && s <= 1 && t < best) { best = t; hit = [u[0] * t, u[1] * t]; }
+    }
+    return hit && { r: best, p: hit };
+  };
+  const turns = [];
+  for (let k = 0; k < 22; k++) {
+    const q6 = [], q2 = [], q = [];
+    for (let a = R() * 1.3; a < 360; a += 1.3) {
+      const h = cast(a);
+      if (!h) continue;
+      // the dresser wall beyond y = 1.8: a return in one turn of five, as on his
+      if (Math.abs(h.p[0] - 1.85) < 0.01 && h.p[1] > 1.8 && R() > 0.2) continue;
+      // nothing beyond the hall opening comes back
+      if (h.p[0] > 1.86) continue;
+      q6.push(Math.round(a * 64)); q2.push(Math.round((h.r + R.normal() * 0.004) * 4000)); q.push(30);
+    }
+    turns.push({ q6, q2, q });
+  }
+  const plan = makePlan([makeLook(turns)], { straighten: true });
+  const east = plan.runs.find(r => Math.abs(r.a[0] - 1.85) < 0.05 && Math.abs(r.b[0] - 1.85) < 0.05);
+  assert.ok(east, 'the dresser wall is a run of the outline');
+  const seen = east.edges.filter(e => e.kind === 'wall');
+  const top = Math.max(...seen.flatMap(e => [e.a[1], e.b[1]]));
+  assert.ok(top > 2.95 && top <= 3.12, `seen up to y = ${top.toFixed(2)}, the wall ends at 3.1`);
+});

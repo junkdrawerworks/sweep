@@ -157,11 +157,14 @@ export function selectPoints(looks, correction = 1, S = SETTINGS) {
   const turns = fits.map(f => f.turn);
   const unaligned = fits.flatMap((f, li) => (f.edge ? [li] : [])); // looks that turned too far to line up
   const bins = Array.from({ length: 360 }, () => []);
+  const all = []; // every return, steady or not, for carrying walls on (extendWalls)
   looks.forEach((look, li) => {
     for (const p of lookPoints(look, correction)) {
       if (p.r < S.minRange || p.r > S.maxRange) continue;
       const a = turns[li] ? wrap360(p.a - turns[li]) : p.a;
-      bins[Math.floor(a) % 360].push({ a, r: p.r, look: li, rev: p.rev });
+      const q = { a, r: p.r, look: li, rev: p.rev };
+      bins[Math.floor(a) % 360].push(q);
+      all.push(q);
     }
   });
   const revs = looks.map(l => Math.max(1, l.revs * (l.passes > 1 ? l.passes : 1)));
@@ -204,8 +207,8 @@ export function selectPoints(looks, correction = 1, S = SETTINGS) {
     }
   }
   kept.sort((p, q) => p.a - q.a);
-  for (const p of kept) { p.x = p.r * Math.sin(p.a * DEG); p.y = p.r * Math.cos(p.a * DEG); }
-  return { kept, perLook, chosen, turns, unaligned };
+  for (const p of all) { p.x = p.r * Math.sin(p.a * DEG); p.y = p.r * Math.cos(p.a * DEG); }
+  return { kept, all, perLook, chosen, turns, unaligned };
 }
 
 // Stretches of the bearing where something near the lidar blocked the view in the latest look and no look saw past it.
@@ -638,6 +641,86 @@ export function sortWalls(segs, kept, S = SETTINGS) {
   return { walls: alive, objects, occluders, beyond };
 }
 
+// 4b. Each wall carried on along its own line as far as the lidar saw it, steady or not. A wall's far end, seen at a
+// glancing angle or a long way off, comes back in fewer turns than the share a surface needs to count as steady, but
+// returns that fall on a wall's own line turn after turn are that wall, not someone walking past (Mark's living room,
+// Dec 17: the dresser wall stopped 0.6 m short of where its returns did, and was drawn 12' 4" for 14' 8").
+// The line is fitted to the last metre of the wall's points and refitted as it goes, so a wall a degree off square, or
+// gently bowed, still finds its end. A step of 10 cm counts when returns within 2.5 cm of the line (0.8% of the range
+// further off) come from at least two turns, and everything near the line sits on it, not beside it: a real wall's
+// returns lie within a few mm of its line, while glass a few cm behind the wall face, or scatter in a doorway, sits off
+// it, and must not carry the wall across a window or narrow a door. It stops at the third empty step running, where
+// the lidar saw steadily through the line (an opening), short of another wall, and never more than EXTEND.reach on.
+export const EXTEND = { step: 0.1, turns: 2, reach: 3, misses: 3, clear: 0.15, tol: 0.025, tolRel: 0.008 };
+function extendWalls(walls, all, kept, S = SETTINGS, E = EXTEND) {
+  const byDeg = Array.from({ length: 360 }, () => []);
+  for (const p of kept) byDeg[Math.floor(p.a) % 360].push(p.r);
+  const seenThrough = at => {
+    const r = len(at), b = Math.floor(bearing(at));
+    for (const d of [-1, 0, 1]) if (byDeg[(b + d + 360) % 360].some(q => q > r + 0.15)) return true;
+    return false;
+  };
+  const segDist = (p, s) => {
+    const t = Math.max(0, Math.min(s.len, dot(sub(p, s.a), s.u)));
+    return dist(p, add(s.a, mul(s.u, t)));
+  };
+  const fit = (pts, toward) => {
+    const f = fitLine(pts);
+    const u = dot(f.u, toward) < 0 ? [-f.u[0], -f.u[1]] : f.u;
+    return { u, c: [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length] };
+  };
+  for (const W of walls) {
+    const others = walls.filter(o => o !== W);
+    for (const dir of [1, -1]) {
+      const end = dir > 0 ? W.b : W.a;
+      const out = mul(W.u, dir);
+      let track = W.P.filter(p => { const d = dot(sub(p, end), out); return d <= 0 && d > -1; });
+      if (track.length < S.minSegPts) continue;
+      // what might lie on the line beyond this end
+      const cand = all.filter(p => {
+        const q = [p.x, p.y], t = dot(sub(q, end), out);
+        return t > 0 && t < E.reach + 0.2 && Math.abs(lineDist(q, end, W.u)) < 0.4;
+      });
+      let line = fit(track, out);
+      let cur = dot(sub(end, line.c), line.u); // where the wall ends now, along the fitted line
+      let misses = 0;
+      const origin = add(line.c, mul(line.u, cur));
+      while (dot(sub(add(line.c, mul(line.u, cur)), origin), out) < E.reach && misses < E.misses) {
+        const lo = cur + misses * E.step, hi = lo + E.step;
+        const turns = new Set(), off = [];
+        let far = -Infinity;
+        const took = [];
+        for (const p of cand) {
+          const q = [p.x, p.y], t = dot(sub(q, line.c), line.u);
+          if (t <= lo || t > hi) continue;
+          const d = lineDist(q, line.c, line.u);
+          if (Math.abs(d) < Math.max(0.08, 0.025 * p.r)) off.push(d);
+          if (Math.abs(d) > Math.max(E.tol, E.tolRel * p.r)) continue;
+          turns.add(p.look * 10000 + p.rev);
+          took.push(q);
+          if (t > far) far = t;
+        }
+        const mid = add(line.c, mul(line.u, (lo + hi) / 2));
+        const onLine = turns.size >= E.turns && Math.abs(median(off)) <= 0.75 * Math.max(E.tol, E.tolRel * len(mid));
+        if (!onLine) { misses++; continue; }
+        if (seenThrough(mid) || others.some(o => segDist(add(line.c, mul(line.u, far)), o) < E.clear)) break;
+        cur = far;
+        misses = 0;
+        track = track.concat(took).filter(q => dot(sub(q, line.c), line.u) > cur - 1);
+        const at = add(line.c, mul(line.u, cur)); // the new end, kept as a point while the line is refitted
+        line = fit(track, out);
+        cur = dot(sub(at, line.c), line.u);
+      }
+      const reach = dot(sub(add(line.c, mul(line.u, cur)), end), out);
+      if (!(reach > 0.005)) continue;
+      const moved = add(end, mul(out, reach));
+      if (dir > 0) W.b = moved; else W.a = moved;
+      W.len = dist(W.a, W.b);
+      W.extended = (W.extended || 0) + reach;
+    }
+  }
+}
+
 // Walls joined end to end along one line share it exactly, so the outline has no hairline steps.
 function unifyLines(walls, kept) {
   const n = walls.length;
@@ -804,7 +887,7 @@ export function makePlan(looks, { correction = 1, straighten = true } = {}, S = 
   const blocked = blockedViews(sel, S);
   const raw = pieces(kept).map(makeSeg);
   const rotation = wrap90(-dominantAngle(raw.filter(s => s.count >= S.minSegPts)));
-  for (const p of kept) { const q = rotate([p.x, p.y], rotation); p.x = q[0]; p.y = q[1]; p.a = wrap360(p.a - rotation); }
+  for (const p of sel.all) { const q = rotate([p.x, p.y], rotation); p.x = q[0]; p.y = q[1]; p.a = wrap360(p.a - rotation); }
   // the pieces share point objects with kept, so they're already turned: refit them in the new frame
   const segs = raw.map(s => { const t = makeSeg(s.pts); return t; });
   if (straighten) for (const s of segs) {
@@ -815,6 +898,7 @@ export function makePlan(looks, { correction = 1, straighten = true } = {}, S = 
   const clutter = segs.filter(s => !solid.includes(s));
   const sorted = sortWalls(solid, kept, S);
   let walls = sorted.walls;
+  extendWalls(walls, sel.all, kept, S);
   if (walls.length >= 3) unifyLines(walls, kept);
   const buckets = bucketPoints(walls.concat(sorted.objects.flatMap(o => o.segs)));
   let verts = walls.length >= 3 ? outline(walls, kept, buckets) : [];
@@ -856,7 +940,7 @@ export function makePlan(looks, { correction = 1, straighten = true } = {}, S = 
     perimeter,
     seenShare: perimeter ? seen / perimeter : 0,
     rough,
-    debug: { segs, clutter, walls, sorted },
+    debug: { segs, clutter, walls, sorted, allPts: sel.all },
   };
 }
 
