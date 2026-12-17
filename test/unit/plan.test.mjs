@@ -216,3 +216,44 @@ test('a wall whose far end comes back in few turns is carried on to where its re
   const top = Math.max(...seen.flatMap(e => [e.a[1], e.b[1]]));
   assert.ok(top > 2.95 && top <= 3.12, `seen up to y = ${top.toFixed(2)}, the wall ends at 3.1`);
 });
+
+// Mark's living room, Dec 17 (third scan): two bits of the dining room, seen through its opening beside a corner,
+// didn't touch, so each was the other's neighbour and neither was tested against the walls either side of the opening;
+// the outline ran out through the opening to them.
+test('separate bits of the next room, seen through an opening by a corner, stay out of the outline', async () => {
+  const { makeLook } = await import('../../js/capture.js');
+  const { rng } = await import('../../js/geom.js');
+  const R = rng(23);
+  // a 6.7 x 7.5 m room with the lidar inside; the east wall has a 3 m opening at its south end, next to the corner,
+  // and two small things set at an angle in the room beyond it, 3 to 4 m past the opening
+  const segs = [
+    [[1.86, -1.4], [1.86, 2.95]], [[1.86, 2.95], [-4.82, 2.95]], [[-4.82, 2.95], [-4.82, -4.52]], [[-4.82, -4.52], [1.93, -4.52]],
+    [[1.93, -4.52], [1.93, -4.4]], // the opening's far jamb
+    [[5.43, -4.79], [5.8, -4.57]], [[4.22, -6.47], [4.68, -6.6]], // the dining room's bits
+  ];
+  const cast = deg => {
+    const u = [Math.sin(deg * Math.PI / 180), Math.cos(deg * Math.PI / 180)];
+    let best = Infinity;
+    for (const [a, b] of segs) {
+      const e = [b[0] - a[0], b[1] - a[1]], den = u[0] * e[1] - u[1] * e[0];
+      if (Math.abs(den) < 1e-9) continue;
+      const t = (a[0] * e[1] - a[1] * e[0]) / den, s = (a[0] * u[1] - a[1] * u[0]) / den;
+      if (t > 0.1 && s >= 0 && s <= 1 && t < best) best = t;
+    }
+    return best;
+  };
+  const turns = [];
+  for (let k = 0; k < 22; k++) {
+    const q6 = [], q2 = [], q = [];
+    for (let a = R() * 1.3; a < 360; a += 1.3) {
+      const r = cast(a);
+      if (!(r < 12)) continue;
+      q6.push(Math.round(a * 64)); q2.push(Math.round((r + R.normal() * 0.004) * 4000)); q.push(30);
+    }
+    turns.push({ q6, q2, q });
+  }
+  const plan = makePlan([makeLook(turns)], { straighten: true });
+  const xs = plan.outline.map(p => p[0]);
+  assert.ok(Math.max(...xs) < 2.1, `the outline reaches x = ${Math.max(...xs).toFixed(2)}, past the east wall at 1.86`);
+  assert.ok(Math.abs(plan.area - 6.68 * 7.47) < 1, `area ${plan.area.toFixed(1)} m², the room is ${(6.68 * 7.47).toFixed(1)}`);
+});

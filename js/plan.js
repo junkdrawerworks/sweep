@@ -585,6 +585,24 @@ export function sortWalls(segs, kept, S = SETTINGS) {
         for (let k = 0; k + size <= C.length; k++) { const g = C.slice(k, k + size); g.short = C.short; groups.push(g); }
       }
     }
+    // What's seen through an opening needn't touch end to end: bits of the next room, a table here and a chair there.
+    // Any two or three such pieces in a row can be that, though not a thing in this room (Mark's living room, Dec 17:
+    // two bits of the dining room, seen through its opening, were each the other's neighbour, so neither was ever
+    // tested against the walls either side of the opening, and the outline ran out to them). Only bits, though: each
+    // under 0.8 m or not square to the walls. Walls of the room's own other leg, in an L, are long and square, and
+    // taken together they'd go (the simulated kitchen lost its leg at one spot).
+    const n = alive.length;
+    const bit = s => s.len < 0.8 || Math.abs(wrap90(Math.atan2(s.u[1], s.u[0]) / DEG)) >= S.snapDeg;
+    for (let size = 2; size <= 3 && size < n - 1; size++) {
+      for (let i = 0; i < n; i++) {
+        const g = Array.from({ length: size }, (_, k) => alive[(i + k) % n]);
+        if (!g.every(bit)) continue;
+        if (groups.some(h => h.length === size && h.every((s, k) => s === g[k]))) continue;
+        g.short = true;
+        g.beyondOnly = true;
+        groups.push(g);
+      }
+    }
     for (const G of groups) {
       if (alive.length < 4) break;
       if (G.some(s => idx(s) < 0)) continue; // part of it went already
@@ -613,8 +631,19 @@ export function sortWalls(segs, kept, S = SETTINGS) {
       let kind = null;
       // a piece that lines up with another wall piece outside the group is part of a longer wall, not a thing
       const partOfWall = G.some(s => alive.some(o => !G.includes(o) && collinear(s, o)));
-      if (back >= 0.8 && !partOfWall && (j.type === 'collinear' || j.type === 'corner') && quantile(depths, 0.9) >= S.recessDepth) {
-        kind = 'beyond'; // seen through an opening in the wall the neighbours imply
+      // Seen through an opening in the wall the neighbours imply: one line, or a corner. Not two square turns: past an
+      // opening beside a chimney breast that would drop the hall seen through it (Mark's living room, Dec 17), but the
+      // other leg of an L-shaped room looks the same from the first, and the simulated kitchen lost its leg in 4 of
+      // 28 spots. Better a hall drawn in, to fix by hand, than half a room dropped. Bits of the next room (beyondOnly,
+      // below) are no room's walls, so for them two square turns will do (a jamb a few cm off the wall's line is enough
+      // to make the guessed corner an elbow), as long as they all lie farther off than both edges of the gap they were
+      // seen through: a short wall set back beside a chimney breast is nearer, and stays.
+      const through = j.type === 'collinear' || j.type === 'corner'
+        || (G.beyondOnly && j.type === 'elbow' && Math.min(...pts.map(p => len(p))) > Math.max(len(A.b), len(B.a)));
+      if (back >= 0.8 && !partOfWall && through && quantile(depths, 0.9) >= S.recessDepth) {
+        kind = 'beyond';
+      } else if (G.beyondOnly) {
+        continue;
       } else if (front >= 0.8 && G.short && extent <= 3.2 && !partOfWall) {
         const deep = quantile(depths, 0.9);
         const face = Math.max(...G.map(s => s.len));
