@@ -315,6 +315,8 @@ fieldset input[type="radio"] { accent-color: var(--ink); width: 18px; height: 18
   opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; max-width: calc(100vw - 32px); overflow-wrap: anywhere;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* as a popover: none of the browser's centred, bordered box */
+.toast[popover] { inset: auto auto max(18px, env(safe-area-inset-bottom)) 50%; margin: 0; border: 0; overflow: visible; width: max-content; height: auto; }
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
 
 .jd-foot { text-align: center; font-size: 14px; color: var(--ink-2); padding: 6px 16px max(10px, env(safe-area-inset-bottom)); display: flex; gap: 8px; justify-content: center; align-items: center; }

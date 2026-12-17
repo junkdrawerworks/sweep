@@ -6,6 +6,7 @@ import {
   modelName, parseInfo, parseHealth, parseSampleRate, Parser,
 } from '../../js/protocol.js';
 import { rng } from '../../js/geom.js';
+import { Revolutions } from '../../js/capture.js';
 
 test('commands are 0xA5 then the command byte', () => {
   assert.deepEqual([...command(CMD.SCAN)], [0xa5, 0x20]);
@@ -133,4 +134,49 @@ test('the parser finds its step again after lost bytes, and never passes on a br
   const sent = new Set(nodes.map(n => `${n.q6}:${n.q2}`));
   const fake = got.filter(n => !sent.has(`${n.q6}:${n.q2}`));
   assert.ok(fake.length <= got.length * 0.002, `${fake.length} measurements were made up from misaligned bytes`);
+});
+
+// A real room (Mark's first, Dec 17): about 277 measurements a turn, and long stretches with nothing in range (an
+// opening, glass), sent as measurements of quality 0 at distance 0. Read a byte late through one of those, every
+// measurement passes as a start flag near 0 degrees: his look counted 34 turns of 22.
+function roomNodes(turns, seed) {
+  const R = rng(seed);
+  const nodes = [];
+  const step = 360 / 277;
+  let a = 352.6, prevA = a;
+  for (let i = 0; i < turns * 277; i++) {
+    const deg = a % 360;
+    const empty = (deg > 117 && deg < 147) || (deg > 168 && deg < 203) || (deg > 299 && deg < 335);
+    const start = i > 0 && prevA % 360 > deg; // the first after the head passes its zero, as the A1 marks it
+    nodes.push({ start: start || i === 0, quality: empty ? 0 : 10 + Math.floor(R() * 40), q6: Math.round(deg * 64) % 23040, q2: empty ? 0 : 4000 + Math.floor(R() * 20000) });
+    prevA = deg;
+    a += step + (R() - 0.5) * 0.05;
+  }
+  // the A1's zero sits a few degrees before north: shift so its start flag lands near 352
+  return nodes.map(n => ({ ...n, q6: (n.q6 + Math.round(352.6 * 64)) % 23040 }));
+}
+
+test('a byte lost where nothing is in range never turns into start flags', () => {
+  const nodes = roomNodes(40, 21);
+  const R = rng(5);
+  const lossy = streamOf(nodes).filter(() => R() > 0.002);
+  const p = new Parser();
+  const got = [];
+  p.onNodes = ns => got.push(...ns);
+  p.expect(TYPE.SCAN, LENGTH.SCAN);
+  p.push(descriptor(TYPE.SCAN, LENGTH.SCAN, true));
+  for (let i = 0; i < lossy.length; i += 64) p.push(Uint8Array.from(lossy.slice(i, i + 64)));
+  assert.ok(p.dropped > 0, 'it should have had to skip bytes');
+  // read a byte late, a stretch of empty measurements comes out as start flags near 0 degrees, one after another
+  const runs = got.filter((n, k) => n.start && got[k + 1]?.start);
+  assert.equal(runs.length, 0, `${runs.length} start flags in a row, at ${runs.slice(0, 5).map(n => (n.q6 / 64).toFixed(1)).join(', ')} degrees`);
+  // and the turns come out as the lidar made them, each a whole one, beginning where the lidar's begin
+  const turns = [];
+  const revs = new Revolutions(r => turns.push(r));
+  revs.push(got);
+  const real = nodes.filter(n => n.start).length;
+  assert.ok(turns.length >= real - 2 && turns.length <= real - 1, `${turns.length} turns of the ${real - 1} the lidar finished`);
+  const zero = nodes.find((n, k) => k > 0 && n.start).q6 / 64;
+  const off = turns.map(t => Math.abs(((t.q6[0] / 64 - zero + 540) % 360) - 180));
+  assert.ok(Math.max(...off) <= 20, `a turn began ${Math.max(...off).toFixed(1)} degrees from the lidar's zero`);
 });

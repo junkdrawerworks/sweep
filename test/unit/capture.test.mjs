@@ -56,3 +56,35 @@ test('points in degrees and metres, with the correction applied', () => {
   assert.deepEqual(pts.map(p => p.rev), [0, 0, 1, 1]);
   assert.ok(Math.abs(pts[1].r - 2.02) < 1e-12);
 });
+
+// Looks saved before misread start flags were caught: a turn split at a stray measurement near 0 degrees.
+test('a saved look with turns split by misread start flags is mended; a sound one is left alone', () => {
+  const turn = k => {
+    const q6 = [], q2 = [];
+    for (let a = 352.6 + (k % 3) * 0.4; a < 352.6 + 360; a += 1.3) {
+      const deg = a % 360;
+      if ((deg > 117 && deg < 147) || (deg > 299 && deg < 335)) continue; // nothing in range: not kept in a look
+      q6.push(Math.round(deg * 64) % 23040); q2.push(8000 + k);
+    }
+    return { q6, q2, q: q6.map(() => 20) };
+  };
+  const sound = makeLook([turn(0), turn(1), turn(2), turn(3)]);
+  assert.equal(decodeLook(encodeLook(sound)).revs, 4, 'a sound look keeps its turns');
+  assert.deepEqual([...decodeLook(encodeLook(sound)).q6], [...sound.q6]);
+  // split turns 1 and 3 just after 116 degrees, the second half starting with a stray measurement at 0.5 degrees
+  const split = [];
+  for (const [k, t] of [turn(0), turn(1), turn(2), turn(3)].entries()) {
+    if (k % 2 === 0) { split.push(t); continue; }
+    const cut = t.q6.findIndex(v => v / 64 > 116 && v / 64 < 200) + 1;
+    split.push({ q6: t.q6.slice(0, cut), q2: t.q2.slice(0, cut), q: t.q.slice(0, cut) });
+    split.push({ q6: [32, ...t.q6.slice(cut)], q2: [12800, ...t.q2.slice(cut)], q: [12, ...t.q.slice(cut)] });
+  }
+  const bad = makeLook(split, { hz: 12 });
+  assert.equal(bad.revs, 6);
+  const mended = decodeLook(encodeLook(bad));
+  assert.equal(mended.revs, 4, 'four turns again');
+  assert.equal(mended.q6.length, sound.q6.length, 'the two stray measurements are gone');
+  assert.ok(Math.abs(mended.hz - 8) < 0.01, `the speed is a third less: ${mended.hz}`);
+  const sizes = mended.starts.map((b, k) => (mended.starts[k + 1] ?? mended.q6.length) - b);
+  assert.ok(Math.max(...sizes) - Math.min(...sizes) <= 2, `turns of ${sizes.join(', ')}`);
+});

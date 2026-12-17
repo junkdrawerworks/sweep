@@ -58,13 +58,27 @@ const state = {
 
 // ---------- small helpers ----------
 
-let toastTimer;
+// The toast is a popover, so it sits in the top layer with the dialogs: a message from a button in Settings shows over
+// Settings, not behind it. Shown afresh each time, it goes above any dialog opened since. (A browser without popovers
+// shows it as before, over the screens but under a dialog.)
+let toastTimer, toastGone;
 function toast(text, ms = 3200) {
   const t = $('toast');
   t.textContent = text;
-  t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+  clearTimeout(toastGone);
+  if (t.showPopover) {
+    try {
+      if (t.matches(':popover-open')) t.hidePopover();
+      t.showPopover();
+      void t.offsetWidth; // start the fade from hidden
+    } catch { /* shows as before */ }
+  }
+  t.classList.add('show');
+  toastTimer = setTimeout(() => {
+    t.classList.remove('show');
+    toastGone = setTimeout(() => { try { if (t.matches?.(':popover-open')) t.hidePopover(); } catch { /* fine */ } }, 250);
+  }, ms);
 }
 
 function show(id) {
@@ -1647,15 +1661,24 @@ $('reset-correction').addEventListener('click', () => {
   refresh();
 });
 const backupJson = rooms => download(new Blob([backup(rooms, listFloors())], { type: 'application/json' }), `sweep-backup-${new Date().toISOString().slice(0, 10)}.json`);
-$('backup').addEventListener('click', () => {
+// The saved rooms to back up, or null after saying why there are none. A room on the plan that isn't saved isn't in a
+// backup, so the message says so whenever there is one.
+const UNSAVED = 'The room on the plan isn’t saved, so it isn’t in the backup: close Settings and tap Save room first.';
+function roomsToBackUp() {
   const rooms = listRooms().map(r => loadRoom(r.id)).filter(Boolean);
-  if (!rooms.length) { toast('No saved rooms to back up yet.'); return; }
-  backupJson(rooms);
+  const unsaved = !!state.room && !state.saved;
+  if (!rooms.length) { toast(unsaved ? UNSAVED : 'No saved rooms to back up yet.', unsaved ? 7000 : 3200); return null; }
+  if (unsaved) toast(UNSAVED, 7000);
+  return rooms;
+}
+$('backup').addEventListener('click', () => {
+  const rooms = roomsToBackUp();
+  if (rooms) backupJson(rooms);
 });
 // From a phone: the backup straight to the share sheet (Drive, email, Quick Share), as a text file Restore reads.
 $('backup-share').addEventListener('click', async () => {
-  const rooms = listRooms().map(r => loadRoom(r.id)).filter(Boolean);
-  if (!rooms.length) { toast('No saved rooms to back up yet.'); return; }
+  const rooms = roomsToBackUp();
+  if (!rooms) return;
   const file = backupFile(rooms, new Date(), listFloors());
   try {
     if (!navigator.canShare?.({ files: [file] })) throw new Error('no share');

@@ -214,6 +214,19 @@ await page.click('#plan-back');
 await toastSays('This room isn’t saved. Tap Lidar again to leave it.', 'unsaved room warning');
 check(await screen() === 'plan', 'still on the plan after the warning');
 
+// A backup before the room is saved says so, over Settings rather than behind it (Mark, Dec 17: the toast was hidden
+// under the dialog, and the backup was empty because the room wasn't saved).
+await page.click('#open-settings');
+await page.click('#backup');
+await toastSays('The room on the plan isn’t saved, so it isn’t in the backup: close Settings and tap Save room first.', 'backup of an unsaved room says so');
+await page.waitForTimeout(350); // the toast slides up 20 px as it fades in
+const tb = await page.locator('#toast').evaluate(t => {
+  const r = t.getBoundingClientRect();
+  return { top: t.matches(':popover-open'), shown: getComputedStyle(t).display !== 'none', w: r.width, bottom: innerHeight - r.bottom, left: r.left, right: innerWidth - r.right };
+});
+check(tb.top && tb.shown && tb.w > 100 && tb.bottom >= 10 && tb.bottom <= 40 && tb.left >= 0 && tb.right >= 0, `the toast shows in the top layer, over the open dialog, at the foot of the screen: ${JSON.stringify(tb)}`);
+await page.click('#settings button[value="close"]');
+
 // Save and rename.
 await page.click('#save');
 check((await text('#save')) === 'Saved' && await page.locator('#save').isDisabled(), 'Save room becomes Saved');

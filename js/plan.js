@@ -545,7 +545,10 @@ export function sortWalls(segs, kept, S = SETTINGS) {
       for (let i = 0; i < alive.length; i++) {
         const A = alive[i], B = next(i);
         if (A === B || !collinear(A, B)) continue;
-        const between = pointsBetween(kept, A.b, B.a);
+        // the pieces' own points don't count: by bearing, a few at the ends of a piece can sit just inside the gap
+        // (Mark's first room, Dec 17: four of them merged a wall across a 3 m opening into one "seen" wall)
+        const own = new Set(A.pts.concat(B.pts));
+        const between = pointsBetween(kept, A.b, B.a).filter(p => !own.has(p));
         const toward = Math.sign(lineDist([0, 0], A.c, A.u)) || 1;
         const g = dist(A.b, B.a);
         const behind = between.some(p => -toward * lineDist([p.x, p.y], A.c, A.u) > 0.15);
@@ -616,7 +619,12 @@ export function sortWalls(segs, kept, S = SETTINGS) {
         const jumpB = len(B.a) - len(G.at(-1).b) > 0.25;
         // only against a wall the neighbours really imply: one line, or a corner. Not a guessed diagonal.
         if (deep <= S.objectDepth && (j.type === 'collinear' || (j.type === 'corner' && face <= S.objectFace))) kind = 'object';
-        else if (jumpA && jumpB) kind = 'occluder';
+        // Standing clear of the walls (you, a column, an island, a tree). But a long straight piece square to the
+        // walls, where the walls either side only imply a guessed diagonal behind it, is far more likely the wall
+        // itself, with the pieces either side seen through openings (Mark's first room, Dec 17: 2.1 m of the TV wall
+        // was left out as something standing in the room, in front of a hall seen past the stairs).
+        else if (jumpA && jumpB && !(j.type !== 'collinear' && j.type !== 'corner' && G.length === 1 && G[0].len >= 1.5
+          && Math.abs(wrap90(Math.atan2(G[0].u[1], G[0].u[0]) / DEG)) < S.snapDeg)) kind = 'occluder';
       }
       if (!kind) continue;
       if (kind === 'beyond') beyond.push(...G);

@@ -205,7 +205,11 @@ export class Parser {
         while (i + 10 <= this.len) {
           const n = decodeNode(b, i);
           const next = n && decodeNode(b, i + 5);
-          if (next && follows(n.q6, next.q6)) {
+          // Read one byte late, every measurement carries a start flag (its first byte is then the angle's low byte,
+          // whose check bit is always 1), and through a stretch with nothing in range those misread measurements pass
+          // every other check, at an angle near 0. A real start flag comes once a turn, so two in a row is a misread.
+          // (Mark's first room, Dec 17: 12 misread starts made 34 turns of 22.)
+          if (next && follows(n.q6, next.q6) && !(n.start && next.start)) {
             out.push(n);
             i += 5;
           } else {
